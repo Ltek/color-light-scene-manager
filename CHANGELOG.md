@@ -1,5 +1,12 @@
 # Changelog
 
+## v2026.12.16.13
+
+- **Scene Groups from your cards** (Migration tab): each Color Light Manager card's Scene Group (the `input_select`
+  its scene buttons set) is listed with its scenes, their names and the lights, and **Make a Scene Group** turns it
+  into a real one. It also lists the automations and scripts that still use the old helper, to point at the new
+  select. The helper itself is left as it is.
+
 ## v2026.12.16.12
 
 - **Scene Builder (Scenes tab).** Make and edit scenes from any lights: each light On or Off, its brightness, and a

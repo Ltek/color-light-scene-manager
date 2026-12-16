@@ -99,6 +99,7 @@ def normalize_group(raw: dict[str, Any], existing_ids: set[str] | None = None) -
         "grace": float(raw.get("grace", DEFAULT_GRACE)),
         "transition": None if raw.get("transition") in (None, "") else float(raw["transition"]),
         "priority": None if priority in (None, "") else int(priority),
+        **({"imported_from": str(raw["imported_from"])} if raw.get("imported_from") else {}),
     }
 
 

@@ -3,7 +3,7 @@
 // them into scenes.yaml, compare each with its copy, and keep the results. Scene Groups: a set of lights and the
 // scenes that replace each other on them; the page edits them and shows which scene each is in, and why. Plain JS,
 // no build step.
-// Version: v2026.12.16.12
+// Version: v2026.12.16.13
 
 const DOMAIN = "color_light_manager";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -108,6 +108,7 @@ class ColorLightManagerPanel extends HTMLElement {
     }
     if (act === "clear") { if (confirm("Clear every result?")) this._send({ type: "clear", data: {} }); return; }
     if (act === "copy") { this._copyReport(); return; }
+    if (act === "m-import") { this._send({ type: "migration/import_group", data: { helper: b.dataset.helper } }); return; }
     if (act === "remove-copies") {
       if (confirm("Take the HA copies this integration wrote out of scenes.yaml? The learned values are kept, and a backup of scenes.yaml is beside it.")) this._send({ type: "copies/remove", data: {} });
       return;
@@ -323,7 +324,7 @@ class ColorLightManagerPanel extends HTMLElement {
     else if (this._tab === "groups") body = this._draft ? this._renderEditor(st) : this._renderGroups(st);
     else if (this._tab === "scenes") body = this._sdraft ? this._renderSceneEditor(st) : this._renderScenes2(st);
     else if (this._tab === "lights") body = this._renderLights(st);
-    else body = this._renderRunning(st) + this._renderScenes(st, busy) + this._renderResults(st);
+    else body = this._renderRunning(st) + this._renderProposals(st) + this._renderScenes(st, busy) + this._renderResults(st);
     const msg = this._msg ? `<div class="msg ${this._msg.err ? "err" : ""}"><span>${esc(this._msg.text)}</span>
       <button class="icon" data-act="msg-close" title="Close">✕</button></div>` : "";
     this._main.innerHTML = `
@@ -468,6 +469,23 @@ class ColorLightManagerPanel extends HTMLElement {
       ${row("Off scene", "Optional: run this scene for Off instead of turning the lights off.", `<input data-f="off_scene" list="clm-scenes" value="${esc(d.off_scene || "")}" placeholder="None: turn the lights off">`)}
       </div>
     </div>`;
+  }
+
+  /** The cards' Scene Groups (an input_select the scene buttons set): make each a real Scene Group, once. */
+  _renderProposals(st) {
+    const props = st.proposals || [];
+    if (!props.length) return "";
+    const rows = props.map((p) => `<div class="srow scene">
+        <div class="sinfo"><div class="stitle">${esc(p.name)}</div><div class="sdesc"><code>${esc(p.helper)}</code> · ${p.scenes.length} scenes: ${p.scenes.map((s) => esc(s.name || s.scene)).join(", ")} · ${p.members.length} ${p.members.length === 1 ? "light (group)" : "lights"}</div>
+          ${p.used_by.length ? `<div class="sdesc warntxt">Still used by ${p.used_by.map((e) => `<code>${esc(e)}</code>`).join(", ")}: point ${p.used_by.length === 1 ? "it" : "them"} at the new Scene Group's select.</div>` : ""}</div>
+        <div class="copy">${p.imported ? `<span class="ok">✓ Scene Group made</span>` : `<span class="muted">Not made yet</span>`}</div>
+        <div class="acts">${p.imported ? `<button class="btn small" data-act="tab" data-v="groups">Open</button>`
+          : `<button class="btn small accent" data-act="m-import" data-helper="${esc(p.helper)}">Make a Scene Group</button>`}</div></div>`).join("");
+    return `<div class="hc"><div class="fold-title">Scene Groups from your cards</div>
+      <div class="fold-intro muted">Your Color Light Manager cards keep a room's scene in a helper that only the card's buttons set. A
+        Scene Group follows the lights instead: a scene started anywhere counts, and a light changed by hand takes it out.
+        Making one keeps the helper as it is; once nothing uses it, you can delete it.</div>
+      <div class="rowsbox">${rows}</div></div>`;
   }
 
   _renderRunning(st) {

@@ -183,3 +183,18 @@ async def test_play_diagnostics(theater, ws):
     assert "0 light commands sent" in z["details"][1], z  # one group command, no light service calls
     assert "light commands sent" in h["details"][1] and "0 light commands" not in h["details"][1], h
     assert "still showed on" not in h["details"][1]
+
+
+async def test_card_scene_groups_imported(theater, ws):
+    hass = theater.hass
+    st = (await ws("state"))["result"]
+    (prop,) = st["proposals"]
+    assert prop["helper"] == "input_select.theater_lighting_scenes"
+    assert [s["name"] for s in prop["scenes"]] == ["Dinner", "Bright"]
+    assert prop["members"] == ["light.theater_all"] and prop["imported"] is None
+    msg = await ws("migration/import_group", helper=prop["helper"])
+    assert msg["success"], msg
+    assert msg["result"]["proposals"][0]["imported"] == "theater_lighting"
+    g = next(x for x in msg["result"]["groups"] if x["id"] == "theater_lighting")
+    assert g["options"][:2] == ["Dinner", "Bright"]
+    assert hass.states.get("select.theater_lighting_scene_group") is not None

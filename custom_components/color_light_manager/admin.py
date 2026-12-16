@@ -146,7 +146,20 @@ async def _f_order(hass, msg):
     await _lights(hass).async_order_favorites(msg["ids"])
 
 
+async def _m_import_group(hass, msg):
+    """Make a Scene Group from one of the cards' Scene Groups."""
+    copies = _jobs(hass).copies
+    prop = next((p for p in copies.proposals if p["helper"] == msg["helper"]), None)
+    if prop is None:
+        raise HomeAssistantError(f"No card uses {msg['helper']} as a Scene Group")
+    g = await _groups(hass).async_save_group({
+        "name": msg.get("name") or prop["name"], "members": prop["members"], "scenes": prop["scenes"],
+        "imported_from": prop["helper"]})
+    return {"saved": g.id}
+
+
 BUILDER_COMMANDS = [
+    _cmd("migration/import_group", {vol.Required("helper"): str, vol.Optional("name"): str}, _m_import_group),
     _cmd("scenes/plan", {vol.Required("lights"): [str], vol.Optional("capture", default=False): bool}, _b_plan),
     _cmd("scenes/save", {vol.Required("scene"): dict}, _b_save),
     _cmd("scenes/delete", {vol.Required("scene_id"): str}, _b_delete),
@@ -189,6 +202,11 @@ def state(hass: HomeAssistant) -> dict[str, Any]:
         "z2m": z2m_state(hass),
         **builder_state(hass),
         "recorded": {src: r.get("config_id") for src, r in copies.recordings.items()},
+        "proposals": [
+            {**p, "imported": next((g.id for g in _groups(hass).groups.values()
+                                    if g.group.get("imported_from") == p["helper"]), None)}
+            for p in copies.proposals
+        ],
         "scenes_file": copies.options.get("scenes_file") or "scenes.yaml",
     }
 

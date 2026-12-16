@@ -131,7 +131,10 @@ def theater_card() -> dict[str, Any]:
         ],
         "presets": [
             {"id": "p1", "mode": "scene", "scene_ref": "scene.theater_lighting_all_4_theater_scene_dinner",
-             "target_mode": "none", "target_entities": []},
+             "target_mode": "none", "target_entities": [],
+             "selects": [{"entity": "input_select.theater_lighting_scenes", "option": "Dinner"}]},
+            {"id": "p3", "mode": "scene", "scene_ref": "scene.theater_lighting_all_2_theater_scene_bright",
+             "selects": [{"entity": "input_select.theater_lighting_scenes", "option": "Bright"}]},
             {"id": "p2", "mode": "scene", "scene_ref": "scene.steel_blue"},  # readable: not a candidate
         ],
     }

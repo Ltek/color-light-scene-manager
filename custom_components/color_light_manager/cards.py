@@ -169,3 +169,61 @@ async def async_find_candidates(hass: HomeAssistant, exclude: list[str]) -> list
                 if url not in cand.dashboards:
                     cand.dashboards.append(url)
     return sorted(found.values(), key=lambda c: c.scene)
+
+
+def card_group_proposals(card: dict) -> list[dict[str, Any]]:
+    """The card's Scene Groups: each `input_select` its scene buttons set, with the scenes and the option for each.
+
+    A scene button with `selects: [{entity: input_select.x, option: Dinner}]` and `scene_ref: scene.y` means
+    "scene.y is Dinner in x". The group's lights are the card's Default Entities plus the buttons' own targets.
+    """
+    defaults = [e for e in (card.get("entities") or []) if isinstance(e, str)]
+    out: dict[str, dict[str, Any]] = {}
+    for p in card.get("presets") or []:
+        if not isinstance(p, dict):
+            continue
+        scene = p.get("scene_ref")
+        for sel in p.get("selects") or []:
+            helper = sel.get("entity") if isinstance(sel, dict) else None
+            if not isinstance(helper, str) or not helper.startswith("input_select."):
+                continue
+            prop = out.setdefault(helper, {"helper": helper, "members": list(defaults), "scenes": []})
+            for e in p.get("target_entities") or []:
+                if isinstance(e, str) and e not in prop["members"]:
+                    prop["members"].append(e)
+            if isinstance(scene, str) and scene.startswith("scene.") and \
+                    scene not in [s["scene"] for s in prop["scenes"]]:
+                prop["scenes"].append({"scene": scene, "name": str(sel.get("option") or "")})
+    return [p for p in out.values() if p["scenes"]]
+
+
+async def async_find_group_proposals(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """Every card Scene Group on every dashboard, merged by helper, with what else still uses the helper."""
+    from homeassistant.components.automation import automations_with_entity  # noqa: PLC0415
+    from homeassistant.components.script import scripts_with_entity  # noqa: PLC0415
+
+    merged: dict[str, dict[str, Any]] = {}
+    for url, config in (await async_load_dashboards(hass)).items():
+        for card in iter_cards(config):
+            for prop in card_group_proposals(card):
+                m = merged.setdefault(prop["helper"], {**prop, "members": [], "scenes": [], "dashboards": []})
+                for e in prop["members"]:
+                    if e not in m["members"]:
+                        m["members"].append(e)
+                for s in prop["scenes"]:
+                    if s["scene"] not in [x["scene"] for x in m["scenes"]]:
+                        m["scenes"].append(s)
+                if url not in m["dashboards"]:
+                    m["dashboards"].append(url)
+    for m in merged.values():
+        name = friendly(hass, m["helper"])
+        if name == m["helper"]:  # the helper is gone: make a name from its id
+            name = m["helper"].split(".", 1)[1].replace("_", " ").title()
+        for suffix in (" Scenes", " scenes", " Scene", " scene"):
+            name = name.removesuffix(suffix)
+        m["name"] = name.strip() or m["helper"]
+        try:
+            m["used_by"] = sorted({*automations_with_entity(hass, m["helper"]), *scripts_with_entity(hass, m["helper"])})
+        except (KeyError, AttributeError):  # automation / script not loaded
+            m["used_by"] = []
+    return sorted(merged.values(), key=lambda m: m["helper"])

@@ -169,7 +169,8 @@ async def async_wait_quiet(hass: HomeAssistant, lights: list[str], *, quiet: flo
     def _filter(data: Any) -> bool:
         return data.get("entity_id") in ids
 
-    unsubs = [hass.bus.async_listen(t, _on, event_filter=_filter) for t in (EVENT_STATE_CHANGED, EVENT_STATE_REPORTED)]
+    # Real changes only: an unchanged state sent again (state_reported) doesn't mean the lights are still settling.
+    unsubs = [hass.bus.async_listen(EVENT_STATE_CHANGED, _on, event_filter=_filter)]
     try:
         start = time.monotonic()
         while time.monotonic() - start < timeout and time.monotonic() - last[0] < quiet:
@@ -205,7 +206,9 @@ async def async_play_and_watch(
         if event.event_type == EVENT_STATE_CHANGED:
             w.changes += 1
             w.last_change = event.time_fired
-        last[0] = time.monotonic()
+            # Only a real change counts toward "settled": many Zigbee2MQTT lights re-send an unchanged state every
+            # second or so (state_reported), which would keep the wait going until its time limit.
+            last[0] = time.monotonic()
 
     unsubs = [
         hass.bus.async_listen(EVENT_STATE_CHANGED, _on_event, event_filter=_filter),

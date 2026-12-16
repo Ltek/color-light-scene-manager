@@ -65,6 +65,8 @@ def state(hass: HomeAssistant) -> dict[str, Any]:
         "version": VERSION,
         "running": jobs.label if jobs.running else None,
         "step": jobs.step if jobs.running else None,
+        "step_since": jobs.step_since if jobs.running else None,
+        "time_limit": copies.timeout,
         "busy": copies.busy,
         "scenes": scenes,
         "results": jobs.log.entries,

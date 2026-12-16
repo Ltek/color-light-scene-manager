@@ -10,6 +10,7 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
 
 from .recorder import SceneCopies, copy_name
 from .results import ResultsLog
@@ -32,8 +33,18 @@ class Jobs:
         self.copies = copies
         self.log = log
         self.label: str | None = None
-        self.step: str | None = None
+        self._step: str | None = None
+        self.step_since: float | None = None
         self._task: asyncio.Task | None = None
+
+    @property
+    def step(self) -> str | None:
+        return self._step
+
+    @step.setter
+    def step(self, value: str | None) -> None:
+        self._step = value
+        self.step_since = dt_util.utcnow().timestamp() if value else None
 
     @property
     def running(self) -> bool:

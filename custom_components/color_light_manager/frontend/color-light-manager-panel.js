@@ -3,7 +3,7 @@
 // them into scenes.yaml, compare each with its copy, and keep the results. Scene Groups: a set of lights and the
 // scenes that replace each other on them; the page edits them and shows which scene each is in, and why. Plain JS,
 // no build step.
-// Version: v2026.12.16.7
+// Version: v2026.12.16.8
 
 const DOMAIN = "color_light_manager";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -444,7 +444,9 @@ class ColorLightManagerPanel extends HTMLElement {
 
   _renderRunning(st) {
     if (!st.running) return "";
-    return `<div class="running"><span class="spin"></span><div><b>${esc(st.running)}</b>${st.step ? `<div class="muted">${esc(st.step)}</div>` : ""}</div>
+    const secs = st.step_since ? Math.max(0, Math.round(Date.now() / 1000 - st.step_since)) : null;
+    const took = secs != null ? ` · ${secs} s${secs > 8 ? ` (waiting for the lights to settle; at most ${Math.round(st.time_limit || 30)} s per play)` : ""}` : "";
+    return `<div class="running"><span class="spin"></span><div><b>${esc(st.running)}</b>${st.step ? `<div class="muted">${esc(st.step)}${took}</div>` : ""}</div>
       <button class="btn small" data-act="run" data-v="cancel">Stop</button></div>`;
   }
 
@@ -602,7 +604,7 @@ const STYLE = `
   .schip.on { background: var(--ltek-c-accent); border-color: var(--ltek-c-accent); color: var(--ltek-c-on-accent); }
   .schip.off { color: var(--secondary-text-color); }
   .schip.off.on { background: var(--ltek-c-accent-fade); color: var(--primary-text-color); border-color: var(--divider-color); }
-  .btn.save.saved { background: var(--ltek-c-success); border-color: var(--ltek-c-success); color: var(--ltek-c-on-accent); opacity: 1; }
+  .btn.save.saved { background: transparent; border-color: var(--ltek-c-success); color: var(--ltek-c-success); opacity: 1; }
   .fold-title .btn { font-size: 14px; }
   dialog.jdlg { width: min(720px, 92vw); border: 1px solid var(--divider-color); border-radius: 12px; padding: 16px;
     background: var(--card-background-color, #1c1c1c); color: var(--primary-text-color); }

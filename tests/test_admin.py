@@ -143,3 +143,30 @@ async def test_play_one_way(theater, ws):
     plays = [r for r in (await ws("state"))["result"]["results"] if r["kind"] == "play"]
     assert [p["data"]["copy"] for p in plays] == [False, True]
     assert "Z2M scene" in plays[0]["title"] and "HA copy" in plays[1]["title"]
+
+
+async def test_play_ends_while_lights_keep_resending(theater, ws):
+    """Zigbee2MQTT lights that re-send an unchanged state every 0.2 s must not keep a play waiting."""
+    import time
+
+    hass = theater.hass
+    stop = False
+
+    async def chatter():
+        while not stop:
+            for light in theater.lights.values():
+                light.async_write_ha_state()  # same state again: state_reported
+            await _real_sleep(0.2)
+
+    task = hass.async_create_background_task(chatter(), "chatter")
+    try:
+        t0 = time.monotonic()
+        assert (await ws("run", action="play_z2m", scene=DINNER))["success"]
+        await _done(hass)
+        took = time.monotonic() - t0
+    finally:
+        stop = True
+        await task
+    res = (await ws("state"))["result"]["results"]
+    assert res[-1]["kind"] == "play", res[-1]
+    assert took < 5, took  # the time limit is 10 s here: it settled, it didn't time out

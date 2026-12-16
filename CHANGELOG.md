@@ -1,5 +1,14 @@
 # Changelog
 
+## v2026.12.16.8
+
+- **Fix: ▶ Z2M scene, ▶ HA copy, Compare and Play & record could wait a minute or more** before finishing. They wait
+  for the lights to settle, and counted every report, but many Zigbee2MQTT lights re-send an unchanged state every
+  second or so, so the lights never looked settled until the time limit (30 s, twice per play). Only real changes
+  count now.
+- The running bar shows how long the current step has been going.
+- The editor's **Saved** button is transparent with a green border and green text, as in the other integrations.
+
 ## v2026.12.16.7
 
 - **Scene Groups no longer flicker to None after a Zigbee2MQTT scene.** Z2M reports a scene's lights one by one over

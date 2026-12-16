@@ -1,0 +1,508 @@
+"""Scene Groups: a set of lights and the scenes that belong to them, and which scene the group is in.
+
+A Scene Group's state is worked out from what its lights are doing, so a scene started by an automation, voice, a
+wall button or the card all count, and a light changed by hand takes the group out of its scene once it's past
+the tolerances.
+
+States: off (every light off), scene (the lights match one of the group's scenes), none (they match nothing),
+and applying (a scene was just started: it's kept while the lights fade, then checked).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+import logging
+import time
+from typing import Any
+import uuid
+
+from homeassistant.const import ATTR_ENTITY_ID, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util, slugify
+
+from .cards import expand_lights
+from .const import DOMAIN, STORAGE_VERSION
+from .matcher import POLICIES, TOLERANT, Tolerances, check_entity
+from .sources import SceneSource
+
+_LOGGER = logging.getLogger(__name__)
+STORAGE_KEY_GROUPS = f"{DOMAIN}.scene_groups"
+SIGNAL_GROUPS = f"{DOMAIN}_groups"  # a group was added / removed / changed
+EVENT_SCENE_CHANGED = f"{DOMAIN}_scene_changed"
+
+OFF = "off"
+NONE = "none"
+SCENE = "scene"
+APPLYING = "applying"
+OPTION_NONE = "None"
+OPTION_OFF = "Off"
+
+OFF_SHARED = ("if_unused", "always", "never")
+DEFAULT_GRACE = 4.0  # seconds kept on a just-started scene while the lights settle
+EVAL_DELAY = 0.3  # bursts of state changes are evaluated once
+UNAVAILABLE = (STATE_UNAVAILABLE, STATE_UNKNOWN)
+
+
+def signal_group(group_id: str) -> str:
+    return f"{DOMAIN}_group_{group_id}"
+
+
+def normalize_group(raw: dict[str, Any], existing_ids: set[str] | None = None) -> dict[str, Any]:
+    """A Scene Group as stored. Raises ServiceValidationError for a bad one."""
+    name = str(raw.get("name") or "").strip()
+    if not name:
+        raise ServiceValidationError("A Scene Group needs a name")
+    rid = str(raw.get("id") or "").strip() or slugify(name) or uuid.uuid4().hex[:8]
+    if existing_ids is not None and not raw.get("id"):
+        base, n = rid, 2
+        while rid in existing_ids:
+            rid = f"{base}_{n}"
+            n += 1
+    members = [str(e) for e in (raw.get("members") or []) if isinstance(e, str) and "." in e]
+    scenes = []
+    seen: set[str] = set()
+    for s in raw.get("scenes") or []:
+        if isinstance(s, str):
+            s = {"scene": s}
+        sid = str(s.get("scene") or "")
+        if not sid.startswith("scene.") or sid in seen:
+            continue
+        seen.add(sid)
+        scenes.append({"scene": sid, "name": str(s.get("name") or "").strip()})
+    policy = raw.get("policy") or TOLERANT
+    if policy not in POLICIES:
+        raise ServiceValidationError(f"policy must be one of {', '.join(POLICIES)}")
+    off_shared = raw.get("off_shared") or "if_unused"
+    if off_shared not in OFF_SHARED:
+        raise ServiceValidationError(f"off_shared must be one of {', '.join(OFF_SHARED)}")
+    off_scene = raw.get("off_scene") or None
+    if off_scene is not None and not str(off_scene).startswith("scene."):
+        raise ServiceValidationError("off_scene must be a scene")
+    tol = Tolerances.from_dict(raw.get("tolerances"))
+    priority = raw.get("priority")
+    return {
+        "id": rid,
+        "name": name,
+        "area_id": raw.get("area_id") or None,
+        "members": members,
+        "scenes": scenes,
+        "off_scene": off_scene,
+        "off_shared": off_shared,
+        "policy": policy,
+        "tolerances": {"brightness_pct": tol.brightness_pct, "xy": tol.xy, "kelvin": tol.kelvin},
+        "grace": float(raw.get("grace", DEFAULT_GRACE)),
+        "transition": None if raw.get("transition") in (None, "") else float(raw["transition"]),
+        "priority": None if priority in (None, "") else int(priority),
+    }
+
+
+@dataclass
+class SceneResult:
+    scene: str
+    readable: bool
+    ok: bool
+    reasons: list[str] = field(default_factory=list)
+    targets: int = 0
+
+
+class SceneGroup:
+    """One Scene Group's live state."""
+
+    def __init__(self, manager: SceneGroupManager, group: dict[str, Any]) -> None:
+        self.manager = manager
+        self.hass = manager.hass
+        self.group = group
+        self.status = NONE
+        self.scene: str | None = None
+        self.source: str | None = None  # card, automation, external, startup
+        self.since = dt_util.utcnow()
+        self.diverged_from: str | None = None
+        self.results: dict[str, SceneResult] = {}
+        self.lights: list[str] = []
+        self.lights_on = 0
+        self.last_activated: dict[str, float] = {}
+        self._applying_until = 0.0
+        self._snapshot: dict[str, tuple[str, dict]] | None = None  # for opaque scenes
+        self._unsubs: list[CALLBACK_TYPE] = []
+        self._eval_unsub: CALLBACK_TYPE | None = None
+        self._grace_unsub: CALLBACK_TYPE | None = None
+
+    # ---- names / options
+    @property
+    def id(self) -> str:
+        return self.group["id"]
+
+    def scene_name(self, scene: str) -> str:
+        for s in self.group["scenes"]:
+            if s["scene"] == scene and s["name"]:
+                return s["name"]
+        from .recorder import copy_name  # noqa: PLC0415
+
+        # A Zigbee2MQTT scene's own name is "<Z2M group> <scene>": shown without the group part.
+        return copy_name(self.hass, scene).removesuffix(" (HA)") if self.hass.states.get(scene) else scene
+
+    def options(self) -> list[str]:
+        names: list[str] = []
+        for s in self.group["scenes"]:
+            n = self.scene_name(s["scene"])
+            base, i = n, 2
+            while n in names or n in (OPTION_NONE, OPTION_OFF):
+                n = f"{base} ({i})"
+                i += 1
+            names.append(n)
+        return [*names, OPTION_NONE, OPTION_OFF]
+
+    def scene_for_option(self, option: str) -> str | None:
+        for s, n in zip(self.group["scenes"], self.options()):
+            if n == option:
+                return s["scene"]
+        return None
+
+    def current_option(self) -> str:
+        if self.status == OFF:
+            return OPTION_OFF
+        if self.status in (SCENE, APPLYING) and self.scene:
+            for s, n in zip(self.group["scenes"], self.options()):
+                if s["scene"] == self.scene:
+                    return n
+        return OPTION_NONE
+
+    # ---- lifecycle
+    @callback
+    def start(self) -> None:
+        self._rewatch()
+        self.source = "startup"
+        self.evaluate()
+
+    @callback
+    def stop(self) -> None:
+        for u in self._unsubs:
+            u()
+        self._unsubs = []
+        for attr in ("_eval_unsub", "_grace_unsub"):
+            if (u := getattr(self, attr)) is not None:
+                u()
+                setattr(self, attr, None)
+
+    @callback
+    def _rewatch(self) -> None:
+        for u in self._unsubs:
+            u()
+        self.lights = expand_lights(self.hass, self.group["members"], [])
+        others = [m for m in self.group["members"] if not m.startswith("light.")]
+        groups = [m for m in self.group["members"] if m.startswith("light.") and m not in self.lights]
+        scenes = [s["scene"] for s in self.group["scenes"]]
+        watched = sorted({*self.lights, *others, *groups})
+        self._unsubs = [
+            async_track_state_change_event(self.hass, watched, self._member_changed),
+            async_track_state_change_event(self.hass, scenes, self._scene_activated),
+        ]
+
+    # ---- events
+    @callback
+    def _member_changed(self, event: Event) -> None:
+        if event.data["entity_id"] not in self.lights and self.hass.states.get(event.data["entity_id"]):
+            # A group's members may have changed: watch the new ones.
+            new = expand_lights(self.hass, self.group["members"], [])
+            if new != self.lights:
+                self._rewatch()
+        self._schedule_eval()
+
+    @callback
+    def _scene_activated(self, event: Event) -> None:
+        old, new = event.data.get("old_state"), event.data.get("new_state")
+        if new is None or old is None or new.state in UNAVAILABLE or new.state == old.state:
+            return  # appeared / went away / same activation
+        scene = event.data["entity_id"]
+        if self.status == APPLYING and self.scene == scene and time.monotonic() < self._applying_until:
+            return  # our own apply
+        ctx = new.context
+        source = "card" if ctx and ctx.user_id else "automation"
+        self._start_applying(scene, source, self.group.get("transition"))
+
+    @callback
+    def _schedule_eval(self) -> None:
+        if self._eval_unsub is not None:
+            return
+
+        @callback
+        def _run(_now) -> None:
+            self._eval_unsub = None
+            self.evaluate()
+
+        self._eval_unsub = async_call_later(self.hass, EVAL_DELAY, _run)
+
+    @callback
+    def _start_applying(self, scene: str, source: str, transition: float | None) -> None:
+        self.last_activated[scene] = time.monotonic()
+        prev = self.current_option()
+        self.status = APPLYING
+        self.scene = scene
+        self.source = source
+        self.since = dt_util.utcnow()
+        self.diverged_from = None
+        self._snapshot = None
+        wait = float(self.group.get("grace") or DEFAULT_GRACE) + float(transition or 0)
+        self._applying_until = time.monotonic() + wait
+        if self._grace_unsub is not None:
+            self._grace_unsub()
+
+        @callback
+        def _done(_now) -> None:
+            self._grace_unsub = None
+            self._applying_until = 0.0
+            self.evaluate(after_apply=True)
+
+        self._grace_unsub = async_call_later(self.hass, wait, _done)
+        self._changed(prev)
+
+    # ---- evaluation
+    def _tol(self) -> Tolerances:
+        return Tolerances.from_dict(self.group.get("tolerances"))
+
+    def check_scene(self, scene: str) -> SceneResult:
+        targets = self.manager.source.targets(scene)
+        if targets is None:
+            return SceneResult(scene, False, False, ["can't be read: matched by \"last started\" only"])
+        tol, policy = self._tol(), self.group.get("policy", TOLERANT)
+        reasons, n = [], 0
+        for eid, want in targets.items():
+            st = self.hass.states.get(eid)
+            if st is None or st.state in UNAVAILABLE:
+                continue  # unavailable members are ignored
+            n += 1
+            chk = check_entity(eid, want, st.state, st.attributes, tol, policy)
+            if not chk.ok:
+                reasons.append(chk.reason)
+        return SceneResult(scene, True, n > 0 and not reasons, reasons, n)
+
+    def _snapshot_now(self) -> dict[str, tuple[str, dict]]:
+        out = {}
+        for eid in self.lights:
+            if (st := self.hass.states.get(eid)) is not None:
+                out[eid] = (st.state, dict(st.attributes))
+        return out
+
+    def _snapshot_holds(self) -> list[str]:
+        """Reasons the lights moved away from the snapshot (opaque scenes); [] = still there."""
+        if self._snapshot is None:
+            return ["no snapshot"]
+        tol, policy, reasons = self._tol(), self.group.get("policy", TOLERANT), []
+        for eid, (state, attrs) in self._snapshot.items():
+            st = self.hass.states.get(eid)
+            if st is None or st.state in UNAVAILABLE:
+                continue
+            want = {"state": state, **{k: attrs[k] for k in ("brightness", "color_mode", "xy_color",
+                                                             "color_temp_kelvin", "hs_color") if k in attrs}}
+            chk = check_entity(eid, want, st.state, st.attributes, tol, policy)
+            if not chk.ok:
+                reasons.append(chk.reason)
+        return reasons
+
+    @callback
+    def evaluate(self, after_apply: bool = False) -> None:
+        prev = self.current_option()
+        avail = [e for e in self.lights if (s := self.hass.states.get(e)) and s.state not in UNAVAILABLE]
+        self.lights_on = sum(1 for e in avail if self.hass.states.get(e).state == STATE_ON)
+        self.results = {s["scene"]: self.check_scene(s["scene"]) for s in self.group["scenes"]}
+        if self.status == APPLYING and time.monotonic() < self._applying_until:
+            self._changed(prev)
+            return
+        if avail and self.lights_on == 0:
+            self._set(OFF, None, prev)
+            return
+        cur = self.scene if self.status in (SCENE, APPLYING) else None
+        matches = [r.scene for r in self.results.values() if r.ok]
+        if cur and cur in matches:
+            self._set(SCENE, cur, prev)
+            return
+        if cur and not self.results.get(cur, SceneResult(cur, True, False)).readable:
+            if after_apply or self._snapshot is None:
+                self._snapshot = self._snapshot_now()
+            moved = self._snapshot_holds()
+            if not moved:
+                self._set(SCENE, cur, prev)
+                return
+            self.results[cur].reasons = moved
+        if matches:
+            best = max(matches, key=lambda s: (self.last_activated.get(s, 0), self.results[s].targets))
+            if best != cur and self.status != APPLYING:
+                self.source = "external" if not self.last_activated.get(best) else self.source
+            self._set(SCENE, best, prev)
+            return
+        if cur:
+            self.diverged_from = cur
+        self._set(NONE, None, prev)
+
+    @callback
+    def _set(self, status: str, scene: str | None, prev: str) -> None:
+        if status != self.status or scene != self.scene:
+            self.since = dt_util.utcnow()
+        if status != SCENE:
+            self._snapshot = None
+        self.status, self.scene = status, scene
+        if status == SCENE:
+            self.diverged_from = None
+        self._changed(prev)
+
+    @callback
+    def _changed(self, prev: str) -> None:
+        now = self.current_option()
+        if now != prev:
+            self.hass.bus.async_fire(
+                EVENT_SCENE_CHANGED, {"group": self.id, "from": prev, "to": now, "source": self.source}
+            )
+        async_dispatcher_send(self.hass, signal_group(self.id))
+
+    # ---- actions
+    async def async_apply(self, scene: str, source: str = "card", transition: float | None = None) -> None:
+        if scene not in [s["scene"] for s in self.group["scenes"]]:
+            raise ServiceValidationError(f"{scene} isn't one of {self.group['name']}'s scenes")
+        t = transition if transition is not None else self.group.get("transition")
+        self._start_applying(scene, source, t)
+        await self.manager.source.async_apply(scene, t)
+
+    def off_lights(self) -> list[str]:
+        """The group's lights that Off turns off (on now, and not in use by another group unless allowed)."""
+        mode = self.group.get("off_shared", "if_unused")
+        out = []
+        for eid in self.lights:
+            st = self.hass.states.get(eid)
+            if st is None or st.state != STATE_ON:
+                continue
+            others = [r for r in self.manager.groups.values() if r is not self and eid in r.lights]
+            if others and mode == "never":
+                continue
+            if others and mode == "if_unused" and any(r.status in (SCENE, APPLYING) for r in others):
+                continue
+            out.append(eid)
+        return out
+
+    async def async_off(self, transition: float | None = None) -> None:
+        if self.group.get("off_scene"):
+            await self.manager.source.async_apply(self.group["off_scene"], transition)
+            return
+        ids = self.off_lights()
+        if not ids:
+            return
+        data: dict[str, Any] = {ATTR_ENTITY_ID: ids}
+        if transition is not None:
+            data["transition"] = transition
+        await self.hass.services.async_call("light", "turn_off", data, blocking=True)
+
+    async def async_turn_on(self, data: dict[str, Any], lights: list[str] | None = None) -> None:
+        ids = expand_lights(self.hass, lights, []) if lights else list(self.lights)
+        if lights and (stray := [e for e in ids if e not in self.lights]):
+            raise ServiceValidationError(f"Not in {self.group['name']}: {', '.join(stray)}")
+        if not ids:
+            return
+        await self.hass.services.async_call("light", "turn_on", {**data, ATTR_ENTITY_ID: ids}, blocking=True)
+
+    def info(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "option": self.current_option(),
+            "scene": self.scene,
+            "source": self.source,
+            "since": self.since.isoformat(),
+            "diverged_from": self.diverged_from,
+            "lights": self.lights,
+            "lights_on": self.lights_on,
+            "results": {
+                s: {"readable": r.readable, "ok": r.ok, "reasons": r.reasons, "targets": r.targets}
+                for s, r in self.results.items()
+            },
+        }
+
+
+class SceneGroupManager:
+    def __init__(self, hass: HomeAssistant, source: SceneSource) -> None:
+        self.hass = hass
+        self.source = source
+        self.groups: dict[str, SceneGroup] = {}
+        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY_GROUPS)
+        self._unsubs: list[Callable[[], None]] = []
+
+    async def async_load(self) -> None:
+        data = await self._store.async_load() or {}
+        await self.source.async_refresh()
+        for raw in data.get("groups") or []:
+            try:
+                group = normalize_group(raw)
+            except ServiceValidationError as err:
+                _LOGGER.warning("Scene Group %s skipped: %s", raw.get("id"), err)
+                continue
+            self.groups[group["id"]] = SceneGroup(self, group)
+
+    @callback
+    def start(self) -> None:
+        for r in self.groups.values():
+            r.start()
+
+    @callback
+    def stop(self) -> None:
+        for r in self.groups.values():
+            r.stop()
+
+    async def async_scenes_reloaded(self) -> None:
+        await self.source.async_refresh()
+        for r in self.groups.values():
+            r.evaluate()
+
+    async def _async_save(self) -> None:
+        await self._store.async_save({"groups": [r.group for r in self.groups.values()]})
+
+    def get(self, group_id: str) -> SceneGroup:
+        if group_id not in self.groups:
+            raise ServiceValidationError(f"No Scene Group {group_id}")
+        return self.groups[group_id]
+
+    async def async_save_group(self, raw: dict[str, Any]) -> SceneGroup:
+        group = normalize_group(raw, set(self.groups))
+        old = self.groups.get(group["id"])
+        if old is not None:
+            old.stop()
+        rt = SceneGroup(self, group)
+        if old is not None:
+            rt.last_activated = old.last_activated
+            rt.status, rt.scene, rt.source = old.status, old.scene, old.source
+        self.groups[group["id"]] = rt
+        await self._async_save()
+        rt.start()
+        async_dispatcher_send(self.hass, SIGNAL_GROUPS)
+        return rt
+
+    async def async_delete_group(self, group_id: str) -> None:
+        rt = self.get(group_id)
+        rt.stop()
+        del self.groups[group_id]
+        await self._async_save()
+        async_dispatcher_send(self.hass, SIGNAL_GROUPS)
+
+    def group_for(self, value: str) -> SceneGroup:
+        """By id, name, or its select entity."""
+        if value in self.groups:
+            return self.groups[value]
+        for r in self.groups.values():
+            if r.group["name"].lower() == value.lower():
+                return r
+        from homeassistant.helpers import entity_registry as er  # noqa: PLC0415
+
+        ent = er.async_get(self.hass).async_get(value)
+        if ent and ent.platform == DOMAIN and ent.unique_id.startswith("group_"):
+            return self.get(ent.unique_id.removeprefix("group_").removesuffix("_scene"))
+        raise ServiceValidationError(f"No Scene Group {value}")
+
+    def resolve_scene(self, rt: SceneGroup, value: str) -> str:
+        if value.startswith("scene."):
+            return value
+        scene = rt.scene_for_option(value)
+        if scene is None:
+            raise ServiceValidationError(f"{rt.group['name']} has no scene {value}")
+        return scene
+

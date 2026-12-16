@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Color Light & Scene Manager (Ltek)",
-        "description": "Adds the scene copies (Play & record) and the measure action. Rooms come in a later build."
+        "description": "Adds Scene Groups (a select per group that follows its lights) and the scene copies. Set them up on the page: sidebar → Color Lights & Scenes."
       }
     },
     "abort": {
@@ -34,27 +34,129 @@
       "name": "Play & record",
       "description": "Plays a scene, waits until the lights settle, and saves what they did as a scene in scenes.yaml (the HA copy).",
       "fields": {
-        "scene": {"name": "Scene", "description": "The scene to copy."},
-        "lights": {"name": "Lights", "description": "The lights to record (groups are opened up). Empty: the lights of the card that uses the scene."},
-        "reset": {"name": "Turn the lights off first", "description": "So every light in the scene reports. On by default."},
-        "name": {"name": "Name", "description": "The copy's name. Empty: the scene's name + (HA)."},
-        "include_unreported": {"name": "Also record lights that didn't report", "description": "Off by default: a light that didn't report probably isn't in the scene."}
+        "scene": {
+          "name": "Scene",
+          "description": "The scene to copy."
+        },
+        "lights": {
+          "name": "Lights",
+          "description": "The lights to record (groups are opened up). Empty: the lights of the card that uses the scene."
+        },
+        "reset": {
+          "name": "Turn the lights off first",
+          "description": "So every light in the scene reports. On by default."
+        },
+        "name": {
+          "name": "Name",
+          "description": "The copy's name. Empty: the scene's name + (HA)."
+        },
+        "include_unreported": {
+          "name": "Also record lights that didn't report",
+          "description": "Off by default: a light that didn't report probably isn't in the scene."
+        }
       }
     },
     "measure": {
       "name": "Measure",
       "description": "Plays a scene and reports when each light reported, and the spread from the first to the last.",
       "fields": {
-        "scene": {"name": "Scene", "description": "The scene to play."},
-        "copy": {"name": "Its HA copy", "description": "Play the scene's Home Assistant copy instead of the scene itself."},
-        "lights": {"name": "Lights", "description": "The lights to watch. Empty: the recorded ones, or the card's."},
-        "reset": {"name": "Turn the lights off first", "description": "On by default, so every run starts the same."},
-        "transition": {"name": "Transition", "description": "Seconds, for scenes that take one (HA scenes do)."}
+        "scene": {
+          "name": "Scene",
+          "description": "The scene to play."
+        },
+        "copy": {
+          "name": "Its HA copy",
+          "description": "Play the scene's Home Assistant copy instead of the scene itself."
+        },
+        "lights": {
+          "name": "Lights",
+          "description": "The lights to watch. Empty: the recorded ones, or the card's."
+        },
+        "reset": {
+          "name": "Turn the lights off first",
+          "description": "On by default, so every run starts the same."
+        },
+        "transition": {
+          "name": "Transition",
+          "description": "Seconds, for scenes that take one (HA scenes do)."
+        }
       }
     },
     "scan_cards": {
       "name": "Find scenes to copy",
       "description": "Reads the dashboards again and lists the scenes the Color Light Manager cards use that Home Assistant can't read."
+    },
+    "apply": {
+      "name": "Apply a scene",
+      "description": "Starts one of a Scene Group's scenes. The group keeps it while the lights settle, then checks them.",
+      "fields": {
+        "group": {
+          "name": "Scene Group",
+          "description": "Its name, id or select entity."
+        },
+        "scene": {
+          "name": "Scene",
+          "description": "Its name in the group's select, or its scene entity."
+        },
+        "transition": {
+          "name": "Transition",
+          "description": "Seconds. Empty: the group's own."
+        }
+      }
+    },
+    "off": {
+      "name": "Off",
+      "description": "Turns off the Scene Group's lights (or runs its Off scene). A light shared with a group that's in a scene is left on, unless the group says otherwise.",
+      "fields": {
+        "group": {
+          "name": "Scene Group",
+          "description": "Its name, id or select entity."
+        },
+        "transition": {
+          "name": "Transition",
+          "description": "Seconds."
+        }
+      }
+    },
+    "turn_on": {
+      "name": "Turn on",
+      "description": "Like light.turn_on, for the Scene Group's lights (or some of them).",
+      "fields": {
+        "group": {
+          "name": "Scene Group",
+          "description": "Its name, id or select entity."
+        },
+        "lights": {
+          "name": "Lights",
+          "description": "Some of the group's lights. Empty: all of them."
+        },
+        "brightness_pct": {
+          "name": "Brightness",
+          "description": "Percent."
+        },
+        "color_temp_kelvin": {
+          "name": "White",
+          "description": "Kelvin."
+        },
+        "rgb_color": {
+          "name": "Colour",
+          "description": "RGB."
+        },
+        "transition": {
+          "name": "Transition",
+          "description": "Seconds."
+        }
+      }
+    },
+    "reevaluate": {
+      "name": "Check again",
+      "description": "Reads the scenes again and works out which scene each Scene Group is in.",
+      "fields": {
+        "group": {
+          "name": "Scene Group",
+          "description": "Empty: every group."
+        }
+      }
     }
   }
 }

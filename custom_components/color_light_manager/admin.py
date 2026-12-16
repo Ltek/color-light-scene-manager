@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN, NAME, VERSION
+from .groups import SceneGroupManager
 from .jobs import Jobs, short_name
 
 _LOGGER = logging.getLogger(__name__)
@@ -30,6 +31,29 @@ def _jobs(hass: HomeAssistant) -> Jobs:
     return jobs
 
 
+def _groups(hass: HomeAssistant) -> SceneGroupManager:
+    groups = hass.data.get(DATA_ADMIN, {}).get("groups")
+    if groups is None:
+        raise HomeAssistantError(f"{NAME} isn't set up")
+    return groups
+
+
+def group_state(hass: HomeAssistant) -> list[dict[str, Any]]:
+    from homeassistant.helpers import entity_registry as er  # noqa: PLC0415
+
+    reg = er.async_get(hass)
+    out = []
+    for g in _groups(hass).groups.values():
+        out.append({
+            **g.group,
+            **g.info(),
+            "options": g.options(),
+            "entity_id": reg.async_get_entity_id("select", DOMAIN, f"group_{g.id}_scene"),
+            "scene_names": {s["scene"]: g.scene_name(s["scene"]) for s in g.group["scenes"]},
+        })
+    return out
+
+
 def state(hass: HomeAssistant) -> dict[str, Any]:
     jobs = _jobs(hass)
     copies = jobs.copies
@@ -45,6 +69,8 @@ def state(hass: HomeAssistant) -> dict[str, Any]:
         "scenes": scenes,
         "results": jobs.log.entries,
         "settle": copies.settle,
+        "groups": group_state(hass),
+        "recorded": {src: r.get("config_id") for src, r in copies.recordings.items()},
         "scenes_file": copies.options.get("scenes_file") or "scenes.yaml",
     }
 
@@ -107,12 +133,60 @@ def ws_clear(hass: HomeAssistant, connection: websocket_api.ActiveConnection, ms
     connection.send_result(msg["id"], state(hass))
 
 
-async def async_setup_admin(hass: HomeAssistant, jobs: Jobs) -> None:
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/groups/save", vol.Required("group"): dict})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_group_save(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    try:
+        g = await _groups(hass).async_save_group(msg["group"])
+    except HomeAssistantError as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    connection.send_result(msg["id"], {**state(hass), "saved": g.id})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/groups/delete", vol.Required("group"): str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_group_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    try:
+        await _groups(hass).async_delete_group(msg["group"])
+    except HomeAssistantError as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    connection.send_result(msg["id"], state(hass))
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/groups/act", vol.Required("group"): str,
+     vol.Required("action"): vol.In(["apply", "off", "reevaluate"]), vol.Optional("scene"): str}
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_group_act(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    try:
+        m = _groups(hass)
+        g = m.get(msg["group"])
+        if msg["action"] == "apply":
+            await g.async_apply(m.resolve_scene(g, msg.get("scene") or ""), "card")
+        elif msg["action"] == "off":
+            await g.async_off()
+        else:
+            await m.source.async_refresh()
+            g.evaluate()
+    except HomeAssistantError as err:
+        connection.send_error(msg["id"], "failed", str(err))
+        return
+    connection.send_result(msg["id"], state(hass))
+
+
+async def async_setup_admin(hass: HomeAssistant, jobs: Jobs, groups: SceneGroupManager) -> None:
     """Register the commands, the page file and the panel (the commands and files once)."""
     data = hass.data.setdefault(DATA_ADMIN, {})
     data["jobs"] = jobs
+    data["groups"] = groups
     if not data.get("commands"):
-        for command in (ws_state, ws_run, ws_verdict, ws_clear):
+        for command in (ws_state, ws_run, ws_verdict, ws_clear, ws_group_save, ws_group_delete, ws_group_act):
             websocket_api.async_register_command(hass, command)
         data["commands"] = True
     if not data.get("static"):
@@ -149,6 +223,7 @@ async def async_setup_admin(hass: HomeAssistant, jobs: Jobs) -> None:
 @callback
 def async_remove_admin(hass: HomeAssistant) -> None:
     data = hass.data.get(DATA_ADMIN, {})
+    data.pop("groups", None)
     jobs: Jobs | None = data.pop("jobs", None)
     if jobs is not None:
         jobs.cancel()

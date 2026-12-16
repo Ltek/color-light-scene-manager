@@ -1,10 +1,10 @@
 """Color Light & Scene Manager (Ltek).
 
-This early build holds the scene copies: it finds the scenes that Color Light Manager cards use but
-Home Assistant can't read (Zigbee2MQTT scenes stored on the bulbs), and copies each one into
-scenes.yaml with Play & record. `measure` times how in-step the lights start for any scene. The
-page (sidebar → Color Lights & Scenes) runs all of it and keeps the results.
-Rooms, the room scene select and matching come next.
+Scene Groups: a set of lights and the scenes that replace each other on them, with a select that says which
+scene the group is in, worked out from what the lights are doing (groups.py). Scene copies: the scenes that
+Color Light Manager cards use but Home Assistant can't read (Zigbee2MQTT scenes stored on the bulbs) are
+copied into scenes.yaml with Play & record (recorder.py). The page (sidebar → Color Lights & Scenes) runs
+both.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from homeassistant.core import (
     SupportsResponse,
     callback,
 )
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.typing import ConfigType
@@ -30,11 +31,14 @@ from homeassistant.helpers.typing import ConfigType
 from .const import DOMAIN, SERVICE_MEASURE, SERVICE_PLAY_AND_RECORD, SERVICE_SCAN
 from .admin import DATA_ADMIN, async_remove_admin, async_setup_admin
 from .jobs import Jobs
+from .groups import SceneGroupManager
 from .recorder import SceneCopies, get_copies
 from .results import ResultsLog
+from .select import DATA_GROUPS
+from .sources import ScenesYamlSource
 
 _LOGGER = logging.getLogger(__name__)
-PLATFORMS = [Platform.BUTTON]
+PLATFORMS = [Platform.BUTTON, Platform.SELECT]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 RECORD_SCHEMA = vol.Schema(
@@ -46,6 +50,25 @@ RECORD_SCHEMA = vol.Schema(
         vol.Optional("include_unreported", default=False): cv.boolean,
     }
 )
+GROUP = vol.Required("group")
+LIGHT_FIELDS = {
+    vol.Optional("brightness"): vol.All(vol.Coerce(int), vol.Range(min=0, max=255)),
+    vol.Optional("brightness_pct"): vol.All(vol.Coerce(float), vol.Range(min=0, max=100)),
+    vol.Optional("rgb_color"): vol.All(vol.ExactSequence((cv.byte,) * 3), vol.Coerce(list)),
+    vol.Optional("xy_color"): vol.All(vol.ExactSequence((cv.small_float, cv.small_float)), vol.Coerce(list)),
+    vol.Optional("hs_color"): vol.All(vol.ExactSequence((vol.Coerce(float), vol.Coerce(float))), vol.Coerce(list)),
+    vol.Optional("color_temp_kelvin"): cv.positive_int,
+    vol.Optional("effect"): cv.string,
+    vol.Optional("transition"): vol.All(vol.Coerce(float), vol.Range(min=0, max=300)),
+}
+APPLY_SCHEMA = vol.Schema(
+    {GROUP: cv.string, vol.Required("scene"): cv.string,
+     vol.Optional("transition"): vol.All(vol.Coerce(float), vol.Range(min=0, max=300))}
+)
+OFF_SCHEMA = vol.Schema({GROUP: cv.string, vol.Optional("transition"): vol.All(vol.Coerce(float), vol.Range(min=0, max=300))})
+TURN_ON_SCHEMA = vol.Schema({GROUP: cv.string, vol.Optional("lights"): cv.entity_ids, **LIGHT_FIELDS})
+REEVALUATE_SCHEMA = vol.Schema({vol.Optional("group"): cv.string})
+
 MEASURE_SCHEMA = vol.Schema(
     {
         vol.Required("scene"): cv.entity_id,
@@ -84,6 +107,37 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         DOMAIN, SERVICE_MEASURE, _measure, MEASURE_SCHEMA, supports_response=SupportsResponse.OPTIONAL
     )
     hass.services.async_register(DOMAIN, SERVICE_SCAN, _scan, supports_response=SupportsResponse.OPTIONAL)
+
+    def _groups() -> SceneGroupManager:
+        if (m := hass.data.get(DATA_GROUPS)) is None:
+            raise HomeAssistantError("Color Light & Scene Manager isn't set up")
+        return m
+
+    def _source(call: ServiceCall) -> str:
+        return "card" if call.context.user_id else "automation"
+
+    async def _apply(call: ServiceCall) -> None:
+        m = _groups()
+        g = m.group_for(call.data["group"])
+        await g.async_apply(m.resolve_scene(g, call.data["scene"]), _source(call), call.data.get("transition"))
+
+    async def _off(call: ServiceCall) -> None:
+        await _groups().group_for(call.data["group"]).async_off(call.data.get("transition"))
+
+    async def _turn_on(call: ServiceCall) -> None:
+        data = {k: v for k, v in call.data.items() if k not in ("group", "lights")}
+        await _groups().group_for(call.data["group"]).async_turn_on(data, call.data.get("lights"))
+
+    async def _reevaluate(call: ServiceCall) -> None:
+        m = _groups()
+        await m.source.async_refresh()
+        for g in ([m.group_for(call.data["group"])] if call.data.get("group") else m.groups.values()):
+            g.evaluate()
+
+    hass.services.async_register(DOMAIN, "apply", _apply, APPLY_SCHEMA)
+    hass.services.async_register(DOMAIN, "off", _off, OFF_SCHEMA)
+    hass.services.async_register(DOMAIN, "turn_on", _turn_on, TURN_ON_SCHEMA)
+    hass.services.async_register(DOMAIN, "reevaluate", _reevaluate, REEVALUATE_SCHEMA)
     return True
 
 
@@ -93,7 +147,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data[DOMAIN] = copies
     log = ResultsLog(hass)
     await log.async_load()
-    await async_setup_admin(hass, Jobs(hass, copies, log))
+    source = ScenesYamlSource(hass, lambda: copies.scenes_path, lambda: copies.recordings)
+    groups = SceneGroupManager(hass, source)
+    await groups.async_load()
+    hass.data[DATA_GROUPS] = groups
+    await async_setup_admin(hass, Jobs(hass, copies, log), groups)
 
     debouncer = Debouncer(hass, _LOGGER, cooldown=2.0, immediate=False, function=copies.async_scan)
 
@@ -101,16 +159,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     def _changed(_event: Event | None = None) -> None:
         hass.async_create_task(debouncer.async_call())
 
+    scenes_debouncer = Debouncer(hass, _LOGGER, cooldown=1.5, immediate=False,
+                                 function=groups.async_scenes_reloaded)
+
+    @callback
+    def _scenes_changed(_event: Event | None = None) -> None:
+        _changed()
+        hass.async_create_task(scenes_debouncer.async_call())
+
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     # Dashboards and scenes are only all there once HA has started.
+    @callback
+    def _started(_event: Event | None = None) -> None:
+        groups.start()
+        _scenes_changed()
+
     if hass.state is CoreState.running:
         await copies.async_scan()
+        groups.start()
     else:
-        entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _changed))
+        entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _started))
+    entry.async_on_unload(groups.stop)
     entry.async_on_unload(hass.bus.async_listen("lovelace_updated", _changed))
-    entry.async_on_unload(hass.bus.async_listen("call_service", _scene_reloaded(_changed)))
+    entry.async_on_unload(hass.bus.async_listen("call_service", _scene_reloaded(_scenes_changed)))
     entry.async_on_unload(debouncer.async_shutdown)
+    entry.async_on_unload(scenes_debouncer.async_shutdown)
     entry.async_on_unload(entry.add_update_listener(_options_updated))
     return True
 
@@ -136,5 +210,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if jobs is not None:
             await jobs.log.async_flush()
         hass.data.pop(DOMAIN, None)
+        hass.data.pop(DATA_GROUPS, None)
     return ok
 

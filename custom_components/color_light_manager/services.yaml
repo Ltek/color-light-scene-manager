@@ -49,3 +49,55 @@ measure:
           step: 0.5
           unit_of_measurement: s
 scan_cards: {}
+apply:
+  fields:
+    group:
+      required: true
+      example: Theater
+      selector:
+        text: {}
+    scene:
+      required: true
+      example: Dinner
+      selector:
+        text: {}
+    transition:
+      selector:
+        number: {min: 0, max: 300, step: 0.5, unit_of_measurement: s}
+"off":
+  fields:
+    group:
+      required: true
+      example: Theater
+      selector:
+        text: {}
+    transition:
+      selector:
+        number: {min: 0, max: 300, step: 0.5, unit_of_measurement: s}
+turn_on:
+  fields:
+    group:
+      required: true
+      example: Theater
+      selector:
+        text: {}
+    lights:
+      selector:
+        entity: {domain: light, multiple: true}
+    brightness_pct:
+      selector:
+        number: {min: 0, max: 100, unit_of_measurement: "%"}
+    color_temp_kelvin:
+      selector:
+        color_temp: {unit: kelvin, min: 2000, max: 6500}
+    rgb_color:
+      selector:
+        color_rgb: {}
+    transition:
+      selector:
+        number: {min: 0, max: 300, step: 0.5, unit_of_measurement: s}
+reevaluate:
+  fields:
+    group:
+      selector:
+        text: {}

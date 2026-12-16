@@ -1,5 +1,23 @@
 # Changelog
 
+## v2026.12.16.5
+
+- **Scene Groups**: a set of lights and the scenes that replace each other on them, each with a select
+  (`select.<name>_scene_group`) whose state is worked out from what the lights are doing.
+  - A scene started anywhere counts (the card, an automation, voice, a Zigbee2MQTT wall button); a light changed by
+    hand past the tolerances takes the group to None, and `diverged_from` says which scene it left; all lights off is
+    Off.
+  - Choosing an option starts the scene (kept while it settles, then checked) or turns the group off. Off turns off
+    only the group's lights, and leaves a light on that another group in a scene also uses.
+  - Zigbee2MQTT scenes are matched through their HA copy; scenes HA can't read count as "last started, and nothing
+    changed since".
+  - Colours are compared in xy, whites in Kelvin, converting when a bulb reports in the other mode. When a group
+    leaves its scene: past the tolerances (default), on any change, or only when a light turns on or off.
+- **Scene Groups tab** on the page: each group with its scene, a button per scene, Off, and **Why** (which lights
+  don't match, and by how much); add, edit and delete groups.
+- Actions `color_light_manager.apply`, `.off`, `.turn_on`, `.reevaluate`; event
+  `color_light_manager_scene_changed`.
+
 ## v2026.12.16.4
 
 - The page's tab is now **Migration**, and its first section **Scene Inspection**.

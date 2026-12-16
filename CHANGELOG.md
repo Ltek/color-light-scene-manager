@@ -1,5 +1,13 @@
 # Changelog
 
+## v2026.12.16.10
+
+- **Zigbee2MQTT over MQTT.** The integration reads Zigbee2MQTT's groups (`zigbee2mqtt/bridge/groups`: members and
+  stored scenes) and matches each member to its Home Assistant light. A Z2M group doesn't need a light entity in HA.
+- **Off is one group command per Zigbee2MQTT group**, so the lights go dark at the same moment; lights outside a Z2M
+  group it fills get `light.turn_off`, sent at the same time. Each group's card says how Off reaches its lights.
+- Settings: the Zigbee2MQTT base topic (`zigbee2mqtt` by default).
+
 ## v2026.12.16.9
 
 - **Fix: a play could start before Home Assistant saw the lights go off.** It waited at most 3 s for the off, and

@@ -54,6 +54,13 @@ def group_state(hass: HomeAssistant) -> list[dict[str, Any]]:
     return out
 
 
+def z2m_state(hass: HomeAssistant) -> dict[str, Any]:
+    z = _groups(hass).z2m
+    if z is None:
+        return {"available": False, "groups": []}
+    return {"available": z.available, "base": z.base, "groups": [g.info() for g in z.groups.values()]}
+
+
 def state(hass: HomeAssistant) -> dict[str, Any]:
     jobs = _jobs(hass)
     copies = jobs.copies
@@ -72,6 +79,7 @@ def state(hass: HomeAssistant) -> dict[str, Any]:
         "results": jobs.log.entries,
         "settle": copies.settle,
         "groups": group_state(hass),
+        "z2m": z2m_state(hass),
         "recorded": {src: r.get("config_id") for src, r in copies.recordings.items()},
         "scenes_file": copies.options.get("scenes_file") or "scenes.yaml",
     }

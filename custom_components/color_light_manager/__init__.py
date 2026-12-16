@@ -24,11 +24,11 @@ from homeassistant.core import (
     callback,
 )
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DOMAIN, SERVICE_MEASURE, SERVICE_PLAY_AND_RECORD, SERVICE_SCAN
+from .const import CONF_Z2M_BASE, DOMAIN, SERVICE_MEASURE, SERVICE_PLAY_AND_RECORD, SERVICE_SCAN
 from .admin import DATA_ADMIN, async_remove_admin, async_setup_admin
 from .jobs import Jobs
 from .groups import SceneGroupManager
@@ -36,6 +36,7 @@ from .recorder import SceneCopies, get_copies
 from .results import ResultsLog
 from .select import DATA_GROUPS
 from .sources import ScenesYamlSource
+from .z2m import DEFAULT_BASE, Z2M
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.BUTTON, Platform.SELECT]
@@ -150,6 +151,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     source = ScenesYamlSource(hass, lambda: copies.scenes_path, lambda: copies.recordings)
     groups = SceneGroupManager(hass, source)
     await groups.async_load()
+    z2m = Z2M(hass, entry.options.get(CONF_Z2M_BASE) or DEFAULT_BASE)
+    await z2m.async_start()
+    groups.z2m = z2m
+    entry.async_on_unload(z2m.stop)
+    entry.async_on_unload(z2m.on_change(lambda: [g.evaluate() for g in groups.groups.values()] and None))
+
+    @callback
+    def _devices_changed(_event: Event) -> None:
+        z2m.rematch()
+
+    entry.async_on_unload(hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, _devices_changed))
     hass.data[DATA_GROUPS] = groups
     await async_setup_admin(hass, Jobs(hass, copies, log), groups)
 

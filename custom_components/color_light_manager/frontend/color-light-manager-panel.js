@@ -3,7 +3,7 @@
 // them into scenes.yaml, compare each with its copy, and keep the results. Scene Groups: a set of lights and the
 // scenes that replace each other on them; the page edits them and shows which scene each is in, and why. Plain JS,
 // no build step.
-// Version: v2026.12.16.9
+// Version: v2026.12.16.10
 
 const DOMAIN = "color_light_manager";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -380,7 +380,8 @@ class ColorLightManagerPanel extends HTMLElement {
       return `<div class="hc group">
         <div class="ghead"><ha-icon class="lead-icon" icon="mdi:lightbulb-group-outline"></ha-icon>
           <div class="gtext"><div class="gname">${esc(g.name)}</div>
-          <div class="muted">${g.entity_id ? `<code>${esc(g.entity_id)}</code> · ` : ""}${g.lights_on} of ${g.lights.length} lights on${g.source ? ` · by ${esc(g.source)}` : ""}</div></div>
+          <div class="muted">${g.entity_id ? `<code>${esc(g.entity_id)}</code> · ` : ""}${g.lights_on} of ${g.lights.length} lights on${g.source ? ` · by ${esc(g.source)}` : ""}</div>
+          ${this._offParts(g)}</div>
           <span class="chip ${esc(g.status)}" title="${esc(STATUS[g.status] || g.status)}">${chip}</span>
           <span class="acticons">
             ${ICON_BTN("g-why", "mdi:help-circle-outline", open ? "Hide why" : "Why: which lights match each scene", g.id, open ? "on" : "")}
@@ -401,6 +402,14 @@ class ColorLightManagerPanel extends HTMLElement {
         ${ICON_BTN("g-import", "mdi:import", "Import Scene Groups")}
         ${ICON_BTN("g-export-all", "mdi:export-variant", "Export every Scene Group", "", groups.length ? "" : "", groups.length ? "" : "disabled")}</div>
       ${cards || `<div class="hc"><div class="pad muted">No Scene Groups yet.</div></div>`}`;
+  }
+
+  /** How Off reaches the lights: one Zigbee2MQTT group command each (together), the rest one by one. */
+  _offParts(g) {
+    const p = g.off_parts || { z2m: [], lights: g.lights };
+    if (!p.z2m.length) return "";
+    const n = p.lights.length;
+    return `<div class="muted offparts" title="One Zigbee2MQTT group command turns all of a group's lights off at the same moment">Off: ${p.z2m.map((x) => `<b>${esc(x)}</b>`).join(", ")} in one command${n ? `, ${n} more one by one` : ""}</div>`;
   }
 
   _renderEditor(st) {

@@ -405,10 +405,7 @@ class SceneGroup:
         ids = self.off_lights()
         if not ids:
             return
-        data: dict[str, Any] = {ATTR_ENTITY_ID: ids}
-        if transition is not None:
-            data["transition"] = transition
-        await self.hass.services.async_call("light", "turn_off", data, blocking=True)
+        await self.manager.async_lights_off(ids, transition)
 
     async def async_turn_on(self, data: dict[str, Any], lights: list[str] | None = None) -> None:
         ids = expand_lights(self.hass, lights, []) if lights else list(self.lights)
@@ -419,7 +416,10 @@ class SceneGroup:
         await self.hass.services.async_call("light", "turn_on", {**data, ATTR_ENTITY_ID: ids}, blocking=True)
 
     def info(self) -> dict[str, Any]:
+        z2m = self.manager.z2m
+        used, left = z2m.cover(self.lights) if z2m and z2m.available else ([], list(self.lights))
         return {
+            "off_parts": {"z2m": [g.name for g in used], "lights": left},
             "status": self.status,
             "option": self.current_option(),
             "scene": self.scene,
@@ -440,8 +440,23 @@ class SceneGroupManager:
         self.hass = hass
         self.source = source
         self.groups: dict[str, SceneGroup] = {}
+        self.z2m = None  # Z2M, when Zigbee2MQTT is reachable over MQTT
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY_GROUPS)
         self._unsubs: list[Callable[[], None]] = []
+
+    async def async_lights_off(self, ids: list[str], transition: float | None = None) -> None:
+        """Turn lights off with as few commands as possible: one per Zigbee2MQTT group they fill, so those go dark
+        together, and HA's light.turn_off for the rest. All sent at the same moment."""
+        import asyncio  # noqa: PLC0415
+
+        used, left = self.z2m.cover(ids) if self.z2m and self.z2m.available else ([], list(ids))
+        jobs = [self.z2m.async_off(g.name, transition) for g in used]
+        if left:
+            data: dict[str, Any] = {ATTR_ENTITY_ID: left}
+            if transition is not None:
+                data["transition"] = transition
+            jobs.append(self.hass.services.async_call("light", "turn_off", data, blocking=True))
+        await asyncio.gather(*jobs)
 
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}

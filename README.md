@@ -2,63 +2,84 @@
 
 [![Open in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Ltek&repository=color-light-scene-manager&category=integration)
 
-A Home Assistant integration for room-based light scenes, and the future home of the
+A Home Assistant integration for light scenes that know when they're on, and the future home of the
 [Color Light Manager Card](https://github.com/Ltek/color-light-manager-card).
 
-**Early build.** It has Scene Groups (a select per group that follows what its lights are doing) and the scene
-copies (Play & record). The Scene Builder, the bundled card and Send Methods come next. See
-[CHANGELOG.md](CHANGELOG.md).
+- **Scene Groups**: a set of lights and the scenes that replace each other on them, with a select that says which
+  scene the lights are in, worked out from what they're doing.
+- **Zigbee2MQTT first**: scenes and Off go to Zigbee2MQTT groups as one group command, so the lights change together.
+- **Scene Builder**: scenes from any lights, applied in parts (Z2M groups together, the rest a command per light).
+- **Send Methods, last colours and Favorites**, kept in Home Assistant for every device and automation.
+
+The card isn't bundled yet; it comes in a later build. See [CHANGELOG.md](CHANGELOG.md).
+
+## Install
+
+HACS → ⋮ → Custom repositories → `https://github.com/Ltek/color-light-scene-manager`, category Integration →
+download, restart Home Assistant, then Settings → Devices & services → Add integration →
+*Color Light & Scene Manager*. Everything is set up on its page: sidebar → **Color Lights & Scenes** (admins only).
 
 ## Scene Groups
 
 A Scene Group is a set of lights and the scenes that replace each other on them, such as the theater's Comfort,
-Bright, Sports and Dinner. It isn't tied to a room: a group can cover part of a room or several.
+Bright, Sports and Dinner. It isn't tied to a room: a group can cover part of a room or several, and a light can be
+in more than one group.
 
-Each group has a select, `select.<name>_scene_group`. Its options are the group's scenes, **None** and **Off**:
+Each group has a select, `select.<name>_scene_group`. Its options are the group's scenes, **None** and **Off**.
 
-- **Which scene it's in** comes from the lights, not from what was last pressed. A scene started anywhere (an
-  automation, voice, a wall button, Zigbee2MQTT) counts. A light changed by hand takes the group to **None** once
-  it's past the tolerances (brightness 3 %, colour 0.02 xy, white 150 K by default), and the select's
-  `diverged_from` attribute says which scene it left. **Off** when every light is off.
-- **Choosing an option** starts that scene, or turns the group off. While a scene fades in, the group keeps it
-  (until its lights have stopped reporting for 2 s, plus any transition) and then checks the lights.
-- **Off** turns off only the group's lights. A light that's also in another group that's in a scene is left on
-  (configurable).
-- **Scenes HA can't read** (a Zigbee2MQTT scene stored in the bulbs) are matched through their HA copy (see Scene
-  copies below). Without one, they count as "last started, and no light changed past the tolerances since".
+- **Which scene it's in** comes from the lights, not from what was pressed last. A scene started anywhere (the card,
+  an automation, voice, a Zigbee2MQTT wall button) counts. A light changed by hand takes the group to **None** once
+  it's past the tolerances (brightness 3 %, colour 0.02 xy, white 150 K by default); the `diverged_from` attribute
+  says which scene it left. **Off** when every light is off.
+- **Choosing an option** starts that scene, or turns the group off. While a scene comes in, the group keeps it until
+  its lights have stopped reporting for 2 s (Zigbee2MQTT reports a scene's lights over several seconds), then checks.
+- **Off** turns off only the group's lights: one Zigbee2MQTT group command for each Z2M group it fills, `light.turn_off`
+  for the rest, all at once. A light that's also in another group that's in a scene is left on (configurable). A group
+  can run an Off scene instead.
+- **Matching** compares colours in xy and whites in Kelvin, converting when a bulb reports in the other mode. A
+  Zigbee2MQTT scene is matched by its learned values (Migration tab); a scene that can't be read counts as "last
+  started, and nothing changed since".
 
-The page's **Why** list shows, for every scene, whether the lights match it and which ones don't
-("light.riser: brightness 78 % vs 12 %"). Each change fires `color_light_manager_scene_changed`
-(`group`, `from`, `to`, `source`).
+```yaml
+# React to the scene changing, whoever changed it
+trigger:
+  - trigger: state
+    entity_id: select.theater_scene_group
+# Start a scene
+action: select.select_option
+target: {entity_id: select.theater_scene_group}
+data: {option: Bright}
+```
 
+Each change also fires `color_light_manager_scene_changed` (`group`, `from`, `to`, `source`: card / automation /
+external).
 
 ## The page
 
-Sidebar → **Color Lights & Scenes** (admins only; also Settings → Devices & services → Color Light & Scene Manager →
-Configure). The *Scene Groups* tab lists every group with the scene it's in, a button per scene, Off and Why, and
-exports or imports groups as JSON (one or all), and adds or edits a group: name, lights, scenes (in order, each with an optional name), when a group leaves its scene,
-the tolerances, the settling time, a transition, shared lights at Off, and an optional Off scene. The *Migration* tab lists the scenes to copy with the lights each will record, and runs everything
-below under **Scene Inspection**: **Check**, **Play & record** (one or all), **Compare** (the scene, then its HA copy) and **Compare all, 3
-rounds**. Every result is kept, newest first, with **Pass** / **Fail** buttons and **Copy report** for the whole log.
-Only one thing runs at a time; **Stop** ends it.
+- **Scene Groups**: each group with its scene, a chip per scene and Off, and **Why** (which lights don't match each
+  scene, and by how much). Add, edit, delete, and export or import groups as JSON.
+- **Scenes** (the Scene Builder): lights with their values (On/Off, brightness, a white, a colour, or a palette colour
+  from your Color Entities). **Capture** takes what the lights are doing now; **Show on the lights** tries the values.
+  Each scene is a `scene.*` entity. It's applied in parts, all at once: one group command for each Zigbee2MQTT group
+  the scene fills (stored in the bulbs, so those lights change together), a command per light for the rest. Saving
+  sets the Z2M lights to the values, then stores them; deleting removes them from Zigbee2MQTT.
+- **Lights**: each light's **Send Method** (send a white as Kelvin, xy, hue/saturation, RGB, RGBW or RGBWW; an effect
+  in its own command), its last colour, and the shared **Favorites**.
+- **Migration**:
+  - **Scene Groups from your cards**: each card's Scene Group (the `input_select` its scene buttons set) can be made
+    into a real one; the automations and scripts that still use the old helper are listed.
+  - **Scene Inspection**: the scenes your cards use that HA can't read (Zigbee2MQTT scenes in the bulbs). **Learn**
+    plays one, waits for the lights to settle and keeps what each light did (a second pass finds the lights a scene
+    keeps off). **▶ Z2M scene** and **▶ HA** play one way only, to watch; **Compare** plays both and logs how far
+    apart the lights started. Results are kept, with Pass / Fail and **Copy report**.
 
-## Scene copies (Play & record)
+## Zigbee2MQTT
 
-Some scenes live outside Home Assistant: a Zigbee2MQTT scene is stored in the bulbs, so HA only knows its name.
-The integration reads your dashboards, finds every scene a Color Light Manager card uses that HA can't read, and
-gives each one a **Play & record** button (on the *Scene copies* device, plus **Play & record all**).
-
-Play & record:
-
-1. turns the card's lights off (light groups are opened up; never-record patterns are left out),
-2. plays the scene and waits until no light has reported for 2 s,
-3. turns on just the lights that didn't report and plays the scene again: the ones that go off are off in the
-   scene (from all off they don't change, so they can't report); the rest are put back off,
-4. saves every light that reported, as it is now, to `scenes.yaml` as **"<scene> (HA)"** (id `clm_<scene>`),
-   replacing an earlier copy of the same scene, and reloads scenes.
-
-A notification lists what was recorded and any light that didn't report. Before the first write, a backup is kept
-beside the file: `scenes.yaml.bak-color-light-manager`. The original scene is left as it is.
+Over Home Assistant's MQTT integration, the integration reads Zigbee2MQTT's groups (`zigbee2mqtt/bridge/groups`:
+members and stored scenes) and matches each member to its HA light. A Z2M group doesn't need a light entity in HA.
+It sends `{"state": "OFF"}` for Off and `scene_store` / `scene_recall` / `scene_remove` for the Scene Builder's
+scenes, each to `zigbee2mqtt/<group>/set`. A Z2M group is used only when every one of its lights is in the set,
+since a group command reaches all of them. Without MQTT, everything is sent a command per light.
 
 ## Actions
 
@@ -66,25 +87,15 @@ beside the file: `scenes.yaml.bak-color-light-manager`. The original scene is le
 |---|---|
 | `color_light_manager.apply` | Starts a Scene Group's `scene` (its name in the select, or the scene entity); optional `transition`. `group` is the group's name, id or select. |
 | `color_light_manager.off` | Turns the group's lights off (or runs its Off scene). |
-| `color_light_manager.turn_on` | `light.turn_on` for the group's lights, or some of them (`lights`). |
+| `color_light_manager.turn_on` | `light.turn_on` for the group's lights, or some of them (`lights`), with each light's Send Method. |
 | `color_light_manager.reevaluate` | Reads the scenes again and checks every group (or one). |
-| `color_light_manager.play_and_record` | As the button, for one `scene`; optional `lights`, `name`, `reset` (default on), `include_unreported`. Returns what was recorded. |
-| `color_light_manager.measure` | Plays a `scene` (or with `copy: true` its HA copy) from all off and returns when each light reported, and `spread_ms`: first light to last. |
-| `color_light_manager.scan_cards` | Reads the dashboards again and returns the scenes to copy. |
+| `color_light_manager.learn` | Learns a `scene` (as the page's Learn). `play_and_record` is its old name. |
+| `color_light_manager.measure` | Plays a `scene` (or with `copy: true` its learned values) from all off and returns when each light reported. |
+| `color_light_manager.scan_cards` | Reads the dashboards again. |
 
-Times are when Home Assistant heard from each light, not exactly when the bulb changed.
+## Settings
 
-Compare plays the scene from all off, waits 3 s dark, then plays its HA copy the same way, and logs both spreads and
-the order the copy's lights started in.
-
-## Options
-
-Settings → Devices & services → Color Light & Scene Manager → Configure: the scenes file, lights never to record
-(patterns, one per line: by default `*_lv`, `*_sv`, Tapo, `gdo`, `ax6000`, `*_floodlight_timed`), how
-long "settled" is, and the time-out.
-
-## Install
-
-HACS → ⋮ → Custom repositories → `https://github.com/Ltek/color-light-scene-manager`, category Integration →
-download, restart Home Assistant, then Settings → Devices & services → Add integration →
-*Color Light & Scene Manager*.
+Settings → Devices & services → Color Light & Scene Manager → Configure: the scenes file, lights never to learn
+(patterns, one per line; by default `*_lv`, `*_sv`, Tapo, `gdo`, `ax6000`, `*_floodlight_timed`), how long
+"settled" is, the time-out, whether Learn also writes an HA scene to the scenes file (off: not needed, and an HA
+scene changes its lights one by one), and the Zigbee2MQTT base topic.

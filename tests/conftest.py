@@ -151,10 +151,10 @@ def fast():
 
 @pytest.fixture
 async def theater(hass: HomeAssistant, tmp_path):
-    """Five fake lights + a StormAudio 'light', the group, two Z2M scenes, one readable scene."""
+    """Six fake lights (one that no scene uses), the group, four Z2M scenes, one readable scene."""
     hass.config.config_dir = str(tmp_path)
     radio = asyncio.Lock()
-    lights = {f"light.{n}": FakeLight(n, radio) for n in ("tray_1", "tray_2", "slats", "riser", "floor", "stormaudio")}
+    lights = {f"light.{n}": FakeLight(n, radio) for n in ("tray_1", "tray_2", "slats", "riser", "floor", "lamp")}
     setup_test_component_platform(hass, "light", list(lights.values()))
     assert await async_setup_component(hass, "light", {"light": [{"platform": "test"}]})
 
@@ -174,10 +174,10 @@ async def theater(hass: HomeAssistant, tmp_path):
     await hass.data[SCENE_COMPONENT].async_add_entities(z2m)
     await hass.async_block_till_done()
 
-    # The theater group: holds a nested group and the StormAudio (as the real one probably does).
+    # The theater group: holds a nested group, and a lamp that no scene changes.
     hass.states.async_set("light.theater_all", "on", {"entity_id": ["light.theater_trays", "light.slats",
                                                                     "light.riser", "light.floor",
-                                                                    "light.stormaudio"]})
+                                                                    "light.lamp"]})
     hass.states.async_set("light.theater_trays", "on", {"entity_id": ["light.tray_1", "light.tray_2"]})
     hass.data[LOVELACE_DATA] = SimpleNamespace(dashboards={None: FakeDash(dashboard(theater_card()))})
 

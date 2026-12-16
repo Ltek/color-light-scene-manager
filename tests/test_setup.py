@@ -30,11 +30,11 @@ async def test_options_split_exclude_lines(theater):
     flow = await hass.config_entries.options.async_init(theater.entry.entry_id)
     result = await hass.config_entries.options.async_configure(
         flow["flow_id"],
-        {"scenes_file": "scenes.yaml", "exclude": "*_lv\n\n light.stormaudio \n", "settle_seconds": 1.5,
+        {"scenes_file": "scenes.yaml", "exclude": "*_lv\n\n light.lamp \n", "settle_seconds": 1.5,
          "timeout_seconds": 20},
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert theater.entry.options["exclude"] == ["*_lv", "light.stormaudio"]
+    assert theater.entry.options["exclude"] == ["*_lv", "light.lamp"]
     await hass.async_block_till_done()
     assert hass.data[DOMAIN].settle == 1.5
 

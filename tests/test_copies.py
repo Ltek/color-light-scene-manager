@@ -32,15 +32,14 @@ def test_card_scene_lights():
 
 
 async def test_expand_opens_groups_and_drops_excludes(theater):
-    assert expand_lights(theater.hass, ["light.theater_all"], DEFAULT_EXCLUDE) == LEAVES
-    # Without the excludes the StormAudio would be recorded: the bug the card had with Off.
-    assert "light.stormaudio" in expand_lights(theater.hass, ["light.theater_all"], [])
+    assert expand_lights(theater.hass, ["light.theater_all"], DEFAULT_EXCLUDE) == [*LEAVES, "light.lamp"]
+    assert expand_lights(theater.hass, ["light.theater_all"], ["light.la*"]) == LEAVES
 
 
 async def test_candidates_are_the_unreadable_scenes(theater):
     copies = theater.hass.data[DOMAIN]
     assert len(copies.candidates) == 4 and {COMFORT_ID, DINNER_ID} <= set(copies.candidates)
-    assert copies.candidates[DINNER_ID].lights == LEAVES
+    assert copies.candidates[DINNER_ID].lights == [*LEAVES, "light.lamp"]
 
 
 async def test_buttons_one_per_candidate_plus_all(theater):
@@ -59,7 +58,7 @@ async def test_play_and_record_writes_a_copy(theater):
     )
     assert res["copy_entity_id"] is not None
     assert res["lights"] == sorted(LEAVES)
-    assert res["skipped"] == []
+    assert res["skipped"] == ["light.lamp"]  # in the group, but the scene doesn't change it
     data = load_yaml(str(theater.path))
     entry = next(e for e in data if e.get("id") == copy_id(DINNER_ID))
     assert entry["entities"]["light.floor"] == {"state": "off"}
@@ -127,21 +126,19 @@ async def test_scene_without_card_needs_lights(theater):
 
 
 async def test_unreported_lights_are_skipped(theater):
-    """A light in the card that the scene doesn't touch isn't put in the copy."""
+    """A light in the card that the scene doesn't touch isn't put in the copy, unless asked."""
     hass = theater.hass
-    hass.states.async_set("light.theater_all", "on", {"entity_id": [*LEAVES, "light.stormaudio"]})
     res = await hass.services.async_call(
         DOMAIN, "play_and_record", {"scene": DINNER_ID, "lights": ["light.theater_all"]},
         blocking=True, return_response=True,
     )
-    assert "light.stormaudio" not in res["lights"]
-    # Given explicitly and not excluded, it's watched; it didn't report, so it's skipped.
-    hass.data[DOMAIN].options["exclude"] = []
+    assert "light.lamp" not in res["lights"] and res["skipped"] == ["light.lamp"]
     res = await hass.services.async_call(
-        DOMAIN, "play_and_record", {"scene": DINNER_ID, "lights": ["light.theater_all"]},
+        DOMAIN, "play_and_record",
+        {"scene": DINNER_ID, "lights": ["light.theater_all"], "include_unreported": True},
         blocking=True, return_response=True,
     )
-    assert res["skipped"] == ["light.stormaudio"]
+    assert "light.lamp" in res["lights"] and res["skipped"] == []
 
 
 async def test_record_button_notifies(theater):

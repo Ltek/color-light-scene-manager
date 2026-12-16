@@ -38,7 +38,7 @@ Times are when Home Assistant heard from each light, not exactly when the bulb c
 ## Options
 
 Settings → Devices & services → Color Light & Scene Manager → Configure: the scenes file, lights never to record
-(patterns, one per line: by default `*_lv`, `*_sv`, Tapo, `gdo`, `ax6000`, `*_floodlight_timed`, `*storm*`), how
+(patterns, one per line: by default `*_lv`, `*_sv`, Tapo, `gdo`, `ax6000`, `*_floodlight_timed`), how
 long "settled" is, and the time-out.
 
 ## Install

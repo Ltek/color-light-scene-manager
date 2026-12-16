@@ -6,7 +6,7 @@ from typing import Final
 
 DOMAIN: Final = "color_light_manager"
 NAME: Final = "Color Light & Scene Manager (Ltek)"
-VERSION: Final = "2026.12.16.1"
+VERSION: Final = "2026.12.16.2"
 
 # The card whose dashboards are scanned for scenes to copy.
 CARD_TYPE: Final = "custom:color-light-manager-card"
@@ -19,7 +19,7 @@ CONF_TIMEOUT: Final = "timeout_seconds"
 
 DEFAULT_SCENES_FILE: Final = "scenes.yaml"
 # Never part of a light list (user's rules): dimmer / relay slaves, Tapo, garage door, router,
-# timed floodlights; and the StormAudio, which sits in the theater's light group.
+# timed floodlights.
 DEFAULT_EXCLUDE: Final = [
     "*_lv",
     "*_sv",
@@ -27,7 +27,6 @@ DEFAULT_EXCLUDE: Final = [
     "*gdo*",
     "*ax6000*",
     "*_floodlight_timed",
-    "*storm*",
 ]
 DEFAULT_SETTLE: Final = 2.0  # seconds with no light reporting = the scene has settled
 DEFAULT_TIMEOUT: Final = 30.0  # give up waiting after this long

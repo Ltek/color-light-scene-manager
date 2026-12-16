@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.16.2
+
+- First published build. One pattern less in the default never-record list: only lights that report after the
+  scene plays are recorded, so anything the scene doesn't change stays out of the copy anyway.
+
 ## v2026.12.16.1
 
 - First build: scene copies.
@@ -8,7 +13,7 @@
     Found again when a dashboard changes or scenes reload.
   - Play & record turns the card's lights off, plays the scene, waits until the lights settle, and saves the lights
     that reported to `scenes.yaml` as "<scene> (HA)". A copy is replaced, never doubled; a backup of `scenes.yaml`
-    is kept before the first write. Lights that match the never-record patterns (slaves, Tapo, StormAudio …) are
+    is kept before the first write. Lights that match the never-record patterns (slaves, Tapo …) are
     left out.
   - `color_light_manager.measure`: plays a scene, or its HA copy, from all off and returns when each light reported
     and the spread from the first to the last.

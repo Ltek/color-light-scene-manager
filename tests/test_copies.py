@@ -61,7 +61,9 @@ async def test_play_and_record_writes_a_copy(theater):
     assert res["skipped"] == ["light.lamp"]  # in the group, but the scene doesn't change it
     data = load_yaml(str(theater.path))
     entry = next(e for e in data if e.get("id") == copy_id(DINNER_ID))
-    assert entry["entities"]["light.floor"] == {"state": "off"}
+    assert entry["entities"]["light.floor"] == {"state": "off"}  # found by the second pass
+    assert res["off_in_scene"] == ["light.floor"]
+    assert hass.states.get("light.lamp").state == "off"  # turned on for the second pass, put back
     assert entry["entities"]["light.riser"] == {
         "state": "on", "brightness": 30, "color_mode": "xy", "xy_color": [0.15, 0.06]
     }

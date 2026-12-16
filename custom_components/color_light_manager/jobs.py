@@ -103,6 +103,8 @@ class Jobs:
                 self.log.add("record", f"{self._n(scene)}: not recorded: {err}", scene=scene, ok=False)
                 continue
             details = [f"Recorded: {', '.join(r['lights'])}"]
+            if r.get("off_in_scene"):
+                details.append(f"Off in this scene (found by the second pass): {', '.join(r['off_in_scene'])}")
             if r["skipped"]:
                 details.append(f"Didn't report, so not recorded: {', '.join(r['skipped'])}")
             details.append(f"Start spread {_ms(r['spread_ms'])}, settled {_ms(r['settled_ms'])}"

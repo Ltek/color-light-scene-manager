@@ -52,7 +52,9 @@ Play & record:
 
 1. turns the card's lights off (light groups are opened up; never-record patterns are left out),
 2. plays the scene and waits until no light has reported for 2 s,
-3. saves every light that reported, as it is now, to `scenes.yaml` as **"<scene> (HA)"** (id `clm_<scene>`),
+3. turns on just the lights that didn't report and plays the scene again: the ones that go off are off in the
+   scene (from all off they don't change, so they can't report); the rest are put back off,
+4. saves every light that reported, as it is now, to `scenes.yaml` as **"<scene> (HA)"** (id `clm_<scene>`),
    replacing an earlier copy of the same scene, and reloads scenes.
 
 A notification lists what was recorded and any light that didn't report. Before the first write, a backup is kept

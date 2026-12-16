@@ -3,7 +3,7 @@
 // them into scenes.yaml, compare each with its copy, and keep the results. Scene Groups: a set of lights and the
 // scenes that replace each other on them; the page edits them and shows which scene each is in, and why. Plain JS,
 // no build step.
-// Version: v2026.12.16.5
+// Version: v2026.12.16.6
 
 const DOMAIN = "color_light_manager";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -153,19 +153,14 @@ class ColorLightManagerPanel extends HTMLElement {
     if (f === "area_id") d.area_id = t.value || null;
     else if (f === "policy") d.policy = t.value;
     else if (f === "off_shared") d.off_shared = t.value;
-    else if (f === "off_scene") { d.off_scene = this._pick(t.value, "scene"); if (t.value && !d.off_scene) { this._msg = { err: true, text: `No scene "${t.value}"` }; } this._render(); }
-    else if (f === "add-member") {
-      const id = this._pick(t.value, "light");
-      if (!id) { this._msg = { err: true, text: `No light "${t.value}"` }; }
-      else if (!d.members.includes(id)) d.members.push(id);
-      this._render();
-      this._root.querySelector('[data-f="add-member"]')?.focus();
-    } else if (f === "add-scene") {
-      const id = this._pick(t.value, "scene");
-      if (!id) { this._msg = { err: true, text: `No scene "${t.value}"` }; }
+    else if (f === "off_scene") { if (!t.value.trim()) { d.off_scene = null; return; } const id = this._pick(t.value, "scene"); if (id) { d.off_scene = id; this._render(); } }
+    else if (f === "add-member" || f === "add-scene") {
+      // Only a whole entity (picked from the list, or typed) is added; half-typed text is left in the field.
+      const id = this._pick(t.value, f === "add-member" ? "light" : "scene");
+      if (!id) return;
+      if (f === "add-member") { if (!d.members.includes(id)) d.members.push(id); }
       else if (!d.scenes.some((s) => s.scene === id)) d.scenes.push({ scene: id, name: "" });
       this._render();
-      this._root.querySelector('[data-f="add-scene"]')?.focus();
     }
   }
 
@@ -237,6 +232,45 @@ class ColorLightManagerPanel extends HTMLElement {
           <a href="https://github.com/Ltek/color-light-scene-manager/issues" target="_blank" rel="noopener">🐛 Report an issue</a>
           ${st?.version ? `<span class="ver">v${esc(st.version)}</span>` : ""}</div>
       </div>`;
+    this._wireEntPick();
+  }
+
+  /** Entity fields, as Plex Center's: type to filter (every word, in the name or the id), the matches listed under
+   *  the field, tap one to pick it; focusing the field lists them all, so it works as a drop-down too. Replaces the
+   *  browser's own suggestion popup, which doesn't work well on phones. The choices come from the field's datalist
+   *  (value = entity id, text = its name). Enter picks the first match. */
+  _wireEntPick() {
+    this._root.querySelectorAll("input[list]").forEach((inp) => {
+      const id = inp.getAttribute("list");
+      inp.removeAttribute("list"); inp.dataset.epick = id; inp.setAttribute("autocomplete", "off");
+      if (inp.disabled) return;
+      let box = null, hits = [];
+      const close = () => { box?.remove(); box = null; };
+      const pick = (v) => { inp.value = v; close(); inp.dispatchEvent(new Event("change", { bubbles: true })); };
+      const show = () => {
+        const dl = this._root.getElementById(id);
+        const opts = [...(dl?.options || [])].map((o) => [o.value, (o.textContent || "").trim()]);
+        const words = inp.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        hits = opts.filter(([v, n]) => v !== inp.value && words.every((w) => `${v} ${n}`.toLowerCase().includes(w)));
+        if (!box) {
+          box = document.createElement("div"); box.className = "epicks"; box.setAttribute("role", "listbox");
+          inp.after(box);
+          box.addEventListener("pointerdown", (e) => e.preventDefault());   // keep the field's focus
+          box.addEventListener("click", (e) => { const b = e.target.closest?.("[data-epv]"); if (b) pick(b.dataset.epv); });
+        }
+        box.innerHTML = hits.length
+          ? hits.slice(0, 30).map(([v, n]) => `<button class="hit" role="option" data-epv="${esc(v)}"><b>${esc(n || v)}</b><span>${esc(v)}</span></button>`).join("")
+            + (hits.length > 30 ? `<p class="muted hint">${hits.length - 30} more: type more of the name.</p>` : "")
+          : `<p class="muted hint">${opts.length ? "Nothing matches. Type the entity id to use one not listed." : "Nothing found to pick: type the entity id."}</p>`;
+      };
+      inp.addEventListener("focus", show);
+      inp.addEventListener("input", show);
+      inp.addEventListener("blur", () => setTimeout(close, 150));
+      inp.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") close();
+        else if (e.key === "Enter") { e.preventDefault(); if (box && hits.length) pick(hits[0][0]); else { close(); inp.dispatchEvent(new Event("change", { bubbles: true })); } }
+      });
+    });
   }
 
   _renderGroups(st) {
@@ -296,9 +330,9 @@ class ColorLightManagerPanel extends HTMLElement {
       ${row("Name", "Also names its select entity (Theater → <code>select.theater_scene_group</code>).", `<input data-f="name" value="${esc(d.name)}" placeholder="Theater">`)}
       ${row("Area", "Optional; only for defaults. A group can cover part of a room, or several.", `<select data-f="area_id"><option value="">None</option>${areas.map((a) => `<option value="${esc(a.area_id)}" ${a.area_id === d.area_id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select>`)}
       ${row("Lights", "The lights this group controls and checks. Light groups are opened up. Off turns off only these.", `<div class="ents">${members || `<span class="muted">None yet</span>`}</div>
-        <input data-f="add-member" list="clm-lights" placeholder="Add a light: type to search, then Enter"><datalist id="clm-lights">${lights.map((e) => `<option value="${esc(this._fn(e))} (${esc(e)})"></option>`).join("")}</datalist>`)}
+        <input data-f="add-member" list="clm-lights" placeholder="Add a light: type to search"><datalist id="clm-lights">${lights.map((e) => `<option value="${esc(e)}">${esc(this._fn(e))}</option>`).join("")}</datalist>`)}
       ${row("Scenes", "In the order the select lists them. The group is in a scene while its lights match it.", `${sceneRows || `<div class="muted">None yet</div>`}
-        <input data-f="add-scene" list="clm-scenes" placeholder="Add a scene: type to search, then Enter"><datalist id="clm-scenes">${scenes.map((e) => `<option value="${esc(this._fn(e))} (${esc(e)})"></option>`).join("")}</datalist>`)}
+        <input data-f="add-scene" list="clm-scenes" placeholder="Add a scene: type to search"><datalist id="clm-scenes">${scenes.map((e) => `<option value="${esc(e)}">${esc(this._fn(e))}</option>`).join("")}</datalist>`)}
       ${row("Leaves its scene", "When a light changes by hand.", `<select data-f="policy">${opts(POLICY, d.policy)}</select>`)}
       ${row("Tolerances", "How far a light may be from the scene and still count. Raise them if a scene you just started shows None.", `<div class="nums">
         <label>Brightness <input type="number" step="0.5" min="0" data-f="tol.brightness_pct" value="${tol.brightness_pct ?? 3}"> %</label>
@@ -307,7 +341,7 @@ class ColorLightManagerPanel extends HTMLElement {
       ${row("Settling time", "After a scene starts, how long the group waits before checking the lights (plus the transition).", `<label class="nums"><input type="number" step="0.5" min="0" data-f="grace" value="${d.grace ?? 4}"> s</label>`)}
       ${row("Transition", "Optional fade when the group starts a scene.", `<label class="nums"><input type="number" step="0.5" min="0" data-f="transition" value="${d.transition ?? ""}" placeholder="none"> s</label>`)}
       ${row("Shared lights at Off", "For a light that's also in another Scene Group.", `<select data-f="off_shared">${opts(OFF_SHARED, d.off_shared)}</select>`)}
-      ${row("Off scene", "Optional: run this scene for Off instead of turning the lights off.", `<input data-f="off_scene" list="clm-scenes" value="${d.off_scene ? esc(`${this._fn(d.off_scene)} (${d.off_scene})`) : ""}" placeholder="None: turn the lights off">`)}
+      ${row("Off scene", "Optional: run this scene for Off instead of turning the lights off.", `<input data-f="off_scene" list="clm-scenes" value="${esc(d.off_scene || "")}" placeholder="None: turn the lights off">`)}
       </div>
       <div class="bar"><span class="grow"></span><button class="btn" data-act="d-cancel">Cancel</button><button class="btn accent" data-act="d-save">Save</button></div>
     </div>`;
@@ -473,6 +507,13 @@ const STYLE = `
   .srow { grid-template-columns: minmax(180px, 32%) minmax(0, 1fr); }
   .srow.scene { grid-template-columns: minmax(0, 1fr) minmax(160px, 30%) auto; }
   @media (max-width: 700px) { .scrow, .srow, .srow.scene { grid-template-columns: 1fr; } }
+  .epicks { display: flex; flex-direction: column; gap: 2px; margin: 4px 0 8px; max-height: 260px; overflow-y: auto;
+    border: 1px solid var(--divider-color, #444); border-radius: 8px; padding: 2px; }
+  .epicks .hit { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; text-align: left; padding: 6px 8px; border: none;
+    border-radius: 6px; background: none; color: var(--primary-text-color); cursor: pointer; font: inherit; }
+  .epicks .hit:hover, .epicks .hit:focus-visible { background: var(--secondary-background-color, rgba(255,255,255,.06)); }
+  .epicks .hit span { font-size: .85em; color: var(--secondary-text-color); }
+  .epicks .hint { margin: 6px 8px; }
   .foot { display: flex; gap: 16px; align-items: center; justify-content: center; margin-top: 24px; font-size: 13px; }
   .foot a { text-decoration: none; }
   .ver { color: var(--secondary-text-color); }

@@ -1,5 +1,14 @@
 # Changelog
 
+## v2026.12.16.6
+
+- **Fix: Play & record missed the lights a scene keeps off.** From all off, a light the scene keeps off doesn't
+  change, and Zigbee2MQTT sends nothing for it, so it was left out of the copy (the theater's Dinner copy had 4 of
+  its 12 lights). A second pass now turns just those lights on and plays the scene again: the ones that go off are
+  recorded as off; the rest are put back off. Record Dinner again to fix its copy.
+- **Entity pickers** on the page work as Plex Center's: focus lists every light or scene, typing filters by any
+  words of the name or id, tap one (or Enter) to pick it. Half-typed text is never added.
+
 ## v2026.12.16.5
 
 - **Scene Groups**: a set of lights and the scenes that replace each other on them, each with a select

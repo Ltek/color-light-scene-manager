@@ -6,7 +6,7 @@ from typing import Final
 
 DOMAIN: Final = "color_light_manager"
 NAME: Final = "Color Light & Scene Manager (Ltek)"
-VERSION: Final = "2026.12.16.5"
+VERSION: Final = "2026.12.16.6"
 
 # The card whose dashboards are scanned for scenes to copy.
 CARD_TYPE: Final = "custom:color-light-manager-card"

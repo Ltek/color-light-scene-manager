@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -167,7 +168,14 @@ class SceneCopies:
         self, scene: str, lights: list[str], reset: bool, name: str | None, include_unreported: bool
     ) -> dict[str, Any]:
         result = await self._play(scene, lights, reset, None)
-        keep = lights if include_unreported else result.reported
+        keep = lights if include_unreported else list(result.reported)
+        second: list[str] = []
+        if reset and not include_unreported:
+            # A light the scene keeps off doesn't change from all-off, so it never reports (Zigbee2MQTT sends
+            # nothing for a light already as the scene wants it). Second pass: turn just those lights on and play
+            # the scene again; the ones that go off are part of the scene, as off. The rest are put back off.
+            second = await self._second_pass(scene, [e for e in lights if e not in result.reported])
+            keep += second
         entities: dict[str, Any] = {}
         for light in keep:
             if (cap := capture_light(self.hass, light)) is not None:
@@ -190,6 +198,7 @@ class SceneCopies:
             "lights": sorted(entities),
             "lights_considered": lights,
             "skipped": sorted(set(lights) - set(entities)),
+            "off_in_scene": sorted(second),
             "targets": entities,
             "spread_ms": summary["spread_ms"],
             "settled_ms": summary["settled_ms"],
@@ -204,6 +213,25 @@ class SceneCopies:
         )
         _LOGGER.info("Recorded %s into %s (%d lights)", scene, copy or config_id, len(entities))
         return out
+
+    async def _second_pass(self, scene: str, quiet: list[str]) -> list[str]:
+        """Of the lights that didn't report, the ones the scene turns off."""
+        quiet = [e for e in quiet if (st := self.hass.states.get(e)) is not None and st.state == "off"]
+        if not quiet:
+            return []
+        await self.hass.services.async_call("light", "turn_on", {"entity_id": quiet}, blocking=True)
+        start = time.monotonic()
+        while time.monotonic() - start < min(RESET_WAIT * 3, self.timeout):
+            if all((s := self.hass.states.get(e)) is not None and s.state == "on" for e in quiet):
+                break
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(min(0.5, RESET_WAIT))
+        res = await async_play_and_watch(self.hass, scene, quiet, settle=self.settle, timeout=self.timeout)
+        off = [e for e in res.reported if (s := self.hass.states.get(e)) is not None and s.state == "off"]
+        stray = [e for e in quiet if e not in off and (s := self.hass.states.get(e)) is not None and s.state == "on"]
+        if stray:  # not in the scene: back off, as they were
+            await self.hass.services.async_call("light", "turn_off", {"entity_id": stray}, blocking=True)
+        return off
 
     async def async_record_all(self) -> list[dict[str, Any]]:
         out = []

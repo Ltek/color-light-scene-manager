@@ -104,7 +104,10 @@ class FakeZ2MScene(Scene):
         async def _broadcast() -> None:
             await asyncio.sleep(RADIO_STEP)  # one group frame for all of them
             for eid, vals in self._values.items():
-                self._lights[eid].apply(vals)
+                light = self._lights[eid]
+                if vals is None and not light.is_on:
+                    continue  # as Zigbee2MQTT: nothing is published for a light already as the scene wants it
+                light.apply(vals)
 
         self.hass.async_create_task(_broadcast())
 

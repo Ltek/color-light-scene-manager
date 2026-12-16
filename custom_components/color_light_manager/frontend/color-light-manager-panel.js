@@ -1,7 +1,7 @@
 // Color Light & Scene Manager (Ltek): the integration's page (sidebar → Color Lights & Scenes, or Settings → Devices &
-// services → Color Light & Scene Manager → Configure). Scene copies: find the scenes HA can't read, Play & record
+// services → Color Light & Scene Manager → Configure). Migration: find the scenes HA can't read, Play & record
 // them into scenes.yaml, compare each with its copy, and keep the results. Plain JS, no build step.
-// Version: v2026.12.16.3
+// Version: v2026.12.16.4
 
 const DOMAIN = "color_light_manager";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -133,7 +133,7 @@ class ColorLightManagerPanel extends HTMLElement {
       <div class="top">
         <div class="lead">${this._narrow ? `<button class="icon" data-act="menu" title="Menu"><svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg></button>` : ""}
           <div class="title">Color Lights &amp; Scenes</div></div>
-        <div class="tabs"><button class="tab on">Scene copies</button></div>
+        <div class="tabs"><button class="tab on">Migration</button></div>
         <div></div>
       </div>
       ${msg}
@@ -172,7 +172,7 @@ class ColorLightManagerPanel extends HTMLElement {
         </div></div>`;
     }).join("");
     return `<div class="hc">
-      <div class="fold-title">Scenes to copy</div>
+      <div class="fold-title">Scene Inspection</div>
       <div class="fold-intro muted">Scenes your Color Light Manager cards use that Home Assistant can't read (a Zigbee2MQTT
         scene is stored in the bulbs). <b>Play &amp; record</b> plays one and saves what the lights do to
         <code>${esc(st.scenes_file)}</code> as "… (HA)". <b>Compare</b> plays the scene, then its copy, and logs how far apart
@@ -182,7 +182,7 @@ class ColorLightManagerPanel extends HTMLElement {
         <button class="btn accent" data-act="run" data-v="record_all" ${dis || (scenes.length ? "" : "disabled")}>Play &amp; record all</button>
         <button class="btn" data-act="run" data-v="rounds" ${dis || (anyCopy ? "" : "disabled")} title="All scenes both ways, 3 times (2–3 minutes)">Compare all, 3 rounds</button>
       </div>
-      <div class="rowsbox">${rows || `<div class="pad muted">No scenes to copy. Every scene your cards use is readable, or no card uses one.</div>`}</div>
+      <div class="rowsbox">${rows || `<div class="pad muted">No scenes to inspect. Every scene your cards use is readable, or no card uses one.</div>`}</div>
     </div>`;
   }
 

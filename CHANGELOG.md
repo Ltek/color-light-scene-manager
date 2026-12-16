@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.16.4
+
+- The page's tab is now **Migration**, and its first section **Scene Inspection**.
+
 ## v2026.12.16.3
 
 - **The integration's page** (sidebar → Color Lights & Scenes, admins only): the *Scene copies* tab lists every scene

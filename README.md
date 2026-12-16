@@ -12,8 +12,8 @@ the bundled card and Send Methods come next. See [CHANGELOG.md](CHANGELOG.md).
 ## The page
 
 Sidebar → **Color Lights & Scenes** (admins only; also Settings → Devices & services → Color Light & Scene Manager →
-Configure). The *Scene copies* tab lists the scenes to copy with the lights each will record, and runs everything
-below: **Check**, **Play & record** (one or all), **Compare** (the scene, then its HA copy) and **Compare all, 3
+Configure). The *Migration* tab lists the scenes to copy with the lights each will record, and runs everything
+below under **Scene Inspection**: **Check**, **Play & record** (one or all), **Compare** (the scene, then its HA copy) and **Compare all, 3
 rounds**. Every result is kept, newest first, with **Pass** / **Fail** buttons and **Copy report** for the whole log.
 Only one thing runs at a time; **Stop** ends it.
 

@@ -1,8 +1,9 @@
 """Color Light & Scene Manager (Ltek).
 
-This first build holds the scene copies: it finds the scenes that Color Light Manager cards use but
+This early build holds the scene copies: it finds the scenes that Color Light Manager cards use but
 Home Assistant can't read (Zigbee2MQTT scenes stored on the bulbs), and copies each one into
-scenes.yaml with Play & record. `measure` times how in-step the lights start for any scene.
+scenes.yaml with Play & record. `measure` times how in-step the lights start for any scene. The
+page (sidebar → Color Lights & Scenes) runs all of it and keeps the results.
 Rooms, the room scene select and matching come next.
 """
 
@@ -27,7 +28,10 @@ from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN, SERVICE_MEASURE, SERVICE_PLAY_AND_RECORD, SERVICE_SCAN
+from .admin import DATA_ADMIN, async_remove_admin, async_setup_admin
+from .jobs import Jobs
 from .recorder import SceneCopies, get_copies
+from .results import ResultsLog
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.BUTTON]
@@ -87,6 +91,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     copies = SceneCopies(hass, dict(entry.options))
     await copies.async_load()
     hass.data[DOMAIN] = copies
+    log = ResultsLog(hass)
+    await log.async_load()
+    await async_setup_admin(hass, Jobs(hass, copies, log))
 
     debouncer = Debouncer(hass, _LOGGER, cooldown=2.0, immediate=False, function=copies.async_scan)
 
@@ -124,6 +131,10 @@ async def _options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if ok:
+        jobs = hass.data.get(DATA_ADMIN, {}).get("jobs")
+        async_remove_admin(hass)
+        if jobs is not None:
+            await jobs.log.async_flush()
         hass.data.pop(DOMAIN, None)
     return ok
 

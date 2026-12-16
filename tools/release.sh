@@ -19,6 +19,8 @@ open(p, "w").write(json.dumps(m, indent=2) + "\n")
 p = "custom_components/color_light_manager/const.py"; s = open(p).read()
 s = re.sub(r'VERSION: Final = "[^"]*"', f'VERSION: Final = "{v}"', s); open(p, "w").write(s)
 PY
+sed -i "s|^// Version: v.*|// Version: v$V|" $CC/frontend/color-light-manager-panel.js
+node --check $CC/frontend/color-light-manager-panel.js
 cmp -s $CC/strings.json $CC/translations/en.json || { echo "translations/en.json differs from strings.json"; exit 1; }
 ~/.venvs/color-light-manager/bin/python -m pytest -q -p no:cacheprovider
 find . -name __pycache__ -prune -exec rm -rf {} +

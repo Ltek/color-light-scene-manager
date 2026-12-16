@@ -9,6 +9,14 @@ A Home Assistant integration for room-based light scenes, and the future home of
 times how in-step the lights start. Rooms (one scene select per room, worked out from what the lights are doing),
 the bundled card and Send Methods come next. See [CHANGELOG.md](CHANGELOG.md).
 
+## The page
+
+Sidebar → **Color Lights & Scenes** (admins only; also Settings → Devices & services → Color Light & Scene Manager →
+Configure). The *Scene copies* tab lists the scenes to copy with the lights each will record, and runs everything
+below: **Check**, **Play & record** (one or all), **Compare** (the scene, then its HA copy) and **Compare all, 3
+rounds**. Every result is kept, newest first, with **Pass** / **Fail** buttons and **Copy report** for the whole log.
+Only one thing runs at a time; **Stop** ends it.
+
 ## Scene copies (Play & record)
 
 Some scenes live outside Home Assistant: a Zigbee2MQTT scene is stored in the bulbs, so HA only knows its name.
@@ -34,6 +42,9 @@ beside the file: `scenes.yaml.bak-color-light-manager`. The original scene is le
 | `color_light_manager.scan_cards` | Reads the dashboards again and returns the scenes to copy. |
 
 Times are when Home Assistant heard from each light, not exactly when the bulb changed.
+
+Compare plays the scene from all off, waits 3 s dark, then plays its HA copy the same way, and logs both spreads and
+the order the copy's lights started in.
 
 ## Options
 

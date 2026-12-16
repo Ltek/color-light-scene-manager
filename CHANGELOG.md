@@ -1,5 +1,13 @@
 # Changelog
 
+## v2026.12.16.3
+
+- **The integration's page** (sidebar → Color Lights & Scenes, admins only): the *Scene copies* tab lists every scene
+  to copy with the lights it will record and its HA copy, and runs **Check**, **Play & record** (one or all),
+  **Compare** (the Z2M scene, then its HA copy) and **Compare all, 3 rounds** (ends with a summary per scene).
+- **Results** are kept across restarts (the newest 500), each with **Pass** / **Fail**, plus **Copy report** and
+  **Clear**. One job at a time, with **Stop**.
+
 ## v2026.12.16.2
 
 - First published build. One pattern less in the default never-record list: only lights that report after the

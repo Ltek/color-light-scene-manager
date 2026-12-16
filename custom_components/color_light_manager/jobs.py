@@ -1,0 +1,177 @@
+"""The page's jobs: check, Play & record, compare and rounds. One at a time, in the background,
+each writing its result to the results log as it goes."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from statistics import mean, median
+from typing import Any
+
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+
+from .recorder import SceneCopies, copy_name
+from .results import ResultsLog
+
+_LOGGER = logging.getLogger(__name__)
+COMPARE_GAP = 3.0  # seconds dark between the Z2M play and the copy's
+
+
+def short_name(hass: HomeAssistant, scene: str) -> str:
+    return copy_name(hass, scene).removesuffix(" (HA)")
+
+
+def _ms(v: Any) -> str:
+    return "—" if v is None else f"{v:.0f} ms"
+
+
+class Jobs:
+    def __init__(self, hass: HomeAssistant, copies: SceneCopies, log: ResultsLog) -> None:
+        self.hass = hass
+        self.copies = copies
+        self.log = log
+        self.label: str | None = None
+        self.step: str | None = None
+        self._task: asyncio.Task | None = None
+
+    @property
+    def running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    @callback
+    def start(self, action: str, scene: str | None = None, rounds: int = 3) -> None:
+        if self.running or self.copies.busy:
+            raise HomeAssistantError(f"Busy with {self.label or self.copies.busy}")
+        scenes = list(self.copies.candidates)
+        if action in ("record", "compare"):
+            if not scene or scene not in self.copies.candidates:
+                raise HomeAssistantError(f"{scene} isn't a scene to copy")
+        jobs = {
+            "check": ("Check", lambda: self._check()),
+            "record": (f"Play & record {self._n(scene)}", lambda: self._record([scene])),
+            "record_all": ("Play & record all", lambda: self._record(scenes)),
+            "compare": (f"Compare {self._n(scene)}", lambda: self._compare(scene)),
+            "rounds": (f"{rounds} rounds", lambda: self._rounds(scenes, rounds)),
+        }
+        if action not in jobs:
+            raise HomeAssistantError(f"Unknown action {action}")
+        self.label, make = jobs[action]
+        self._task = self.hass.async_create_background_task(self._wrap(make), f"color_light_manager {action}")
+
+    @callback
+    def cancel(self) -> bool:
+        if not self.running:
+            return False
+        self._task.cancel()
+        return True
+
+    async def _wrap(self, make) -> None:
+        try:
+            await make()
+        except asyncio.CancelledError:
+            self.log.add("error", f"{self.label}: stopped", ok=False)
+            raise
+        except Exception as err:  # noqa: BLE001 - shown on the page, not lost in HA's log
+            _LOGGER.exception("%s failed", self.label)
+            self.log.add("error", f"{self.label}: {err}", ok=False)
+        finally:
+            self.label = None
+            self.step = None
+
+    def _n(self, scene: str | None) -> str:
+        return short_name(self.hass, scene) if scene else ""
+
+    # ---- check
+    async def _check(self) -> None:
+        found = await self.copies.async_scan()
+        details = []
+        for c in found:
+            copy = self.copies.copy_entity_id(c.scene)
+            details.append(f"{self._n(c.scene)} ({c.scene}): {len(c.lights)} lights, "
+                           f"{'copy ' + copy if copy else 'no copy yet'}")
+            details.append("    " + ", ".join(c.lights))
+        self.log.add("check", f"Check: {len(found)} scene(s) to copy", details=details)
+
+    # ---- Play & record
+    async def _record(self, scenes: list[str]) -> None:
+        for scene in scenes:
+            self.step = f"Recording {self._n(scene)}"
+            try:
+                r = await self.copies.async_play_and_record(scene)
+            except HomeAssistantError as err:
+                self.log.add("record", f"{self._n(scene)}: not recorded: {err}", scene=scene, ok=False)
+                continue
+            details = [f"Recorded: {', '.join(r['lights'])}"]
+            if r["skipped"]:
+                details.append(f"Didn't report, so not recorded: {', '.join(r['skipped'])}")
+            details.append(f"Start spread {_ms(r['spread_ms'])}, settled {_ms(r['settled_ms'])}"
+                           + (" (timed out)" if r["timed_out"] else ""))
+            self.log.add("record", f"{self._n(scene)} recorded → {r['copy_entity_id'] or r['config_id']}: "
+                         f"{len(r['lights'])} lights", scene=scene, details=details,
+                         data={"copy": r["copy_entity_id"]})
+            await asyncio.sleep(2)
+
+    # ---- compare
+    async def _pair(self, scene: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        self.step = f"{self._n(scene)}: Z2M scene"
+        z = await self.copies.async_measure(scene)
+        await asyncio.sleep(COMPARE_GAP)
+        self.step = f"{self._n(scene)}: HA copy"
+        h = await self.copies.async_measure(scene, copy=True)
+        return z, h
+
+    async def _compare(self, scene: str) -> None:
+        if self.copies.copy_entity_id(scene) is None:
+            raise HomeAssistantError(f"{self._n(scene)} has no HA copy yet: Play & record it first")
+        z, h = await self._pair(scene)
+        order = ", ".join(f"{e.split('.', 1)[1]} {_ms(v['first_ms'])}" for e, v in h["per_light"].items())
+        self.log.add(
+            "compare",
+            f"{self._n(scene)}: Z2M {_ms(z['spread_ms'])}, HA {_ms(h['spread_ms'])}",
+            scene=scene,
+            details=[
+                f"Z2M: {z['lights_reported']}/{z['lights_total']} lights reported, first after "
+                f"{_ms(z['first_ms'])}, all done {_ms(z['done_ms'])}",
+                f"HA: {h['lights_reported']}/{h['lights_total']} lights reported, first after "
+                f"{_ms(h['first_ms'])}, all done {_ms(h['done_ms'])}",
+                f"HA order: {order}",
+            ],
+            data={"z2m": z["spread_ms"], "ha": h["spread_ms"]},
+        )
+
+    # ---- rounds
+    async def _rounds(self, scenes: list[str], rounds: int) -> None:
+        scenes = [s for s in scenes if self.copies.copy_entity_id(s)]
+        if not scenes:
+            raise HomeAssistantError("No scene has an HA copy yet: Play & record first")
+        got: dict[str, dict[str, list[float]]] = {s: {"z2m": [], "ha": []} for s in scenes}
+        for n in range(1, rounds + 1):
+            for scene in scenes:
+                self.step = f"Round {n} of {rounds}: {self._n(scene)}"
+                z, h = await self._pair(scene)
+                for key, res in (("z2m", z), ("ha", h)):
+                    if res["spread_ms"] is not None:
+                        got[scene][key].append(res["spread_ms"])
+                self.log.add("round", f"Round {n} {self._n(scene)}: Z2M {_ms(z['spread_ms'])}, "
+                             f"HA {_ms(h['spread_ms'])}", scene=scene,
+                             data={"round": n, "z2m": z["spread_ms"], "ha": h["spread_ms"]})
+                await asyncio.sleep(1)
+        details = []
+        rows = []
+        for scene, v in got.items():
+            row = {"scene": scene, "name": self._n(scene)}
+            for key in ("z2m", "ha"):
+                vals = v[key]
+                row[key] = {"median": median(vals), "max": max(vals)} if vals else None
+            rows.append(row)
+            details.append(
+                f"{row['name']}: Z2M median {_ms(row['z2m'] and row['z2m']['median'])} "
+                f"(worst {_ms(row['z2m'] and row['z2m']['max'])}), HA median {_ms(row['ha'] and row['ha']['median'])} "
+                f"(worst {_ms(row['ha'] and row['ha']['max'])})"
+            )
+        all_z = [x for v in got.values() for x in v["z2m"]]
+        all_h = [x for v in got.values() for x in v["ha"]]
+        title = (f"Summary of {rounds} rounds: Z2M {_ms(mean(all_z) if all_z else None)}, "
+                 f"HA {_ms(mean(all_h) if all_h else None)} (average start spread)")
+        self.log.add("summary", title, details=details, data={"rows": rows})

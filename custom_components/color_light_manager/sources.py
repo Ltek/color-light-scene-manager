@@ -44,8 +44,9 @@ def _norm(value: Any) -> dict[str, Any]:
 class ScenesYamlSource:
     key = "scenes_yaml"
 
-    def __init__(self, hass: HomeAssistant, path_fn, recordings_fn) -> None:
+    def __init__(self, hass: HomeAssistant, path_fn, recordings_fn, built_fn=None) -> None:
         self.hass = hass
+        self._built_fn = built_fn  # -> BuiltScenes | None (the Scene Builder's scenes)
         self._path_fn = path_fn  # -> scenes.yaml path
         self._recordings_fn = recordings_fn  # -> {source scene: recording}
         self._by_id: dict[str, Targets] = {}
@@ -63,6 +64,9 @@ class ScenesYamlSource:
         }
 
     def targets(self, scene: str) -> Targets | None:
+        built = self._built_fn() if self._built_fn else None
+        if built is not None and (t := built.targets(scene)) is not None:
+            return t
         rec = self._recordings_fn().get(scene)
         if rec and rec.get("targets"):
             return {eid: _norm(v) for eid, v in rec["targets"].items()}

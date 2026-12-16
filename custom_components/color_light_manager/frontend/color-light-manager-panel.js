@@ -3,11 +3,12 @@
 // them into scenes.yaml, compare each with its copy, and keep the results. Scene Groups: a set of lights and the
 // scenes that replace each other on them; the page edits them and shows which scene each is in, and why. Plain JS,
 // no build step.
-// Version: v2026.12.16.11
+// Version: v2026.12.16.12
 
 const DOMAIN = "color_light_manager";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const TABS = [["groups", "Scene Groups"], ["migration", "Migration"]];
+const TABS = [["groups", "Scene Groups"], ["scenes", "Scenes"], ["lights", "Lights"], ["migration", "Migration"]];
+const WHITE_FORMATS = [["", "Kelvin (default)"], ["xy", "xy"], ["hs", "Hue / saturation"], ["rgb", "RGB"], ["rgbw", "RGBW"], ["rgbww", "RGBWW"]];
 const STATUS = { off: "Off", none: "No scene", scene: "In a scene", applying: "Starting…" };
 const POLICY = { tolerant: "Past the tolerances (default)", strict: "Any change", sticky: "Only when a light turns on or off" };
 const OFF_SHARED = { if_unused: "Leave them on while another group is in a scene (default)", always: "Turn them off anyway", never: "Never turn them off" };
@@ -76,7 +77,7 @@ class ColorLightManagerPanel extends HTMLElement {
     } catch (err) {
       this._state = { error: err?.message || String(err) };
     }
-    if (!this._draft) this._render();  // don't redraw (and lose the cursor) while a group is being edited
+    if (!this._draft && !this._sdraft && !this._root?.activeElement?.matches?.("input, select")) this._render();  // don't redraw while editing
   }
 
   async _send(msg) {
@@ -98,6 +99,8 @@ class ColorLightManagerPanel extends HTMLElement {
     if (act === "lights") { this._open.has(scene) ? this._open.delete(scene) : this._open.add(scene); this._render(); return; }
     if (act === "msg-close") { this._msg = null; this._render(); return; }
     if (act === "run") { this._send({ type: "run", data: { action: v, ...(scene ? { scene } : {}) } }); return; }
+    if (act.startsWith("s-")) { this._sceneClick(act, b); return; }
+    if (act.startsWith("l-") || act.startsWith("f-")) { this._lightsClick(act, b); return; }
     if (act === "verdict") {
       const cur = (this._state?.results || []).find((r) => r.id === entry)?.verdict;
       this._send({ type: "verdict", data: { entry, verdict: cur === v ? null : v } });
@@ -149,6 +152,8 @@ class ColorLightManagerPanel extends HTMLElement {
   }
 
   _onInput(e) {
+    if (e.target.dataset?.sf) { this._sceneField(e.target, false); return; }
+    if (e.target.dataset?.lf) { this._lightsFilter(e.target); return; }
     const f = e.target.dataset?.f;
     if (!f || !this._draft) return;
     const d = this._draft, t = e.target;
@@ -232,6 +237,14 @@ class ColorLightManagerPanel extends HTMLElement {
   }
 
   _onChange(e) {
+    if (e.target.dataset?.sf) { this._sceneField(e.target, true); return; }
+    if (e.target.dataset?.fS === "add" && this._sdraft) {
+      const id = this._pick(e.target.value, "light");
+      if (id && !this._sdraft.lights[id]) { this._sdraft.lights[id] = { state: "on", brightness: 200, color_mode: "color_temp", color_temp_kelvin: 2700 }; this._scenePlan(); this._syncSceneSave(); }
+      return;
+    }
+    if (e.target.dataset?.lm) { this._lightsMethod(e.target); return; }
+    if (e.target.dataset?.fn) { this._favRename(e.target); return; }
     this._onChangeNow(e);
     this._syncSave();
   }
@@ -308,6 +321,8 @@ class ColorLightManagerPanel extends HTMLElement {
     if (!st) body = `<div class="muted pad">Loading…</div>`;
     else if (st.error) body = `<div class="hc"><div class="pad">${esc(st.error)}</div></div>`;
     else if (this._tab === "groups") body = this._draft ? this._renderEditor(st) : this._renderGroups(st);
+    else if (this._tab === "scenes") body = this._sdraft ? this._renderSceneEditor(st) : this._renderScenes2(st);
+    else if (this._tab === "lights") body = this._renderLights(st);
     else body = this._renderRunning(st) + this._renderScenes(st, busy) + this._renderResults(st);
     const msg = this._msg ? `<div class="msg ${this._msg.err ? "err" : ""}"><span>${esc(this._msg.text)}</span>
       <button class="icon" data-act="msg-close" title="Close">✕</button></div>` : "";
@@ -670,9 +685,273 @@ const STYLE = `
   .epicks .hit:hover, .epicks .hit:focus-visible { background: var(--secondary-background-color, rgba(255,255,255,.06)); }
   .epicks .hit span { font-size: .85em; color: var(--secondary-text-color); }
   .epicks .hint { margin: 6px 8px; }
+  .parts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+  .plan { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0 4px; }
+  .part { font-size: 12px; border-radius: 10px; padding: 2px 8px; border: 1px solid var(--divider-color); }
+  .part.z2m { border-color: var(--ltek-c-success); color: var(--ltek-c-success); }
+  .part.ha { color: var(--secondary-text-color); }
+  .sws { display: flex; gap: 3px; margin-top: 6px; }
+  .sw { width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--divider-color); flex: none; display: inline-block; }
+  .sw.big { width: 22px; height: 22px; }
+  .lrow, .lrow2 { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid var(--divider-color); }
+  .lrow2 { padding: 8px 16px; }
+  .rowsbox > .lrow2:last-child { border-bottom: 0; }
+  .linfo { flex: 1 1 180px; min-width: 0; }
+  .linfo code { color: var(--secondary-text-color); overflow-wrap: anywhere; }
+  .lrow select, .lrow2 select, .lrow2 input:not([type=checkbox]), .pad0 input { font: inherit; font-size: 14px; color: var(--primary-text-color); background: var(--card-background-color);
+    border: 1px solid var(--divider-color); border-radius: 6px; padding: 6px 8px; }
+  .lrow input[type=number] { width: 80px; }
+  .lrow input[type=color], .listhead input[type=color] { width: 44px; height: 32px; padding: 0; border: 1px solid var(--divider-color); border-radius: 6px; background: none; }
+  .pad0 input[data-lf] { width: 100%; box-sizing: border-box; }
+  .btnrow { display: flex; gap: 8px; margin-top: 8px; }
+  .sctl .lrow select, .sctl .lrow input { width: auto; }
+  .sctl .lrow input[type=number] { width: 80px; }
+  .sctl .lrow input[type=color] { width: 44px; }
+  .nums input[type=checkbox], .sctl .nums input[type=checkbox] { width: auto; margin: 0; }
+  .lrow > .iconbtn { margin-left: auto; }
+  .srow.wide { grid-template-columns: 1fr; }
   .foot { display: flex; gap: 16px; align-items: center; justify-content: center; margin-top: 24px; font-size: 13px; }
   .foot a { text-decoration: none; }
   .ver { color: var(--secondary-text-color); }
 `;
+
+// ---------------------------------------------------------------- colour helpers (swatches only)
+const clamp255 = (v) => Math.max(0, Math.min(255, Math.round(v)));
+const hex = (rgb) => "#" + rgb.map((v) => clamp255(v).toString(16).padStart(2, "0")).join("");
+const hexRgb = (h) => { const m = /^#?([0-9a-f]{6})$/i.exec(h || ""); return m ? [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)) : null; };
+function kelvinRgb(k) {
+  const t = k / 100; let r, g, b;
+  if (t <= 66) { r = 255; g = 99.4708025861 * Math.log(t) - 161.1195681661; b = t <= 19 ? 0 : 138.5177312231 * Math.log(t - 10) - 305.0447927307; }
+  else { r = 329.698727446 * Math.pow(t - 60, -0.1332047592); g = 288.1221695283 * Math.pow(t - 60, -0.0755148492); b = 255; }
+  return [r, g, b].map(clamp255);
+}
+function xyRgb(x, y) {
+  const z = 1 - x - y, Y = 1, X = (Y / y) * x, Z = (Y / y) * z;
+  let r = X * 1.656492 - Y * 0.354851 - Z * 0.255038, g = -X * 0.707196 + Y * 1.655397 + Z * 0.036152, b = X * 0.051713 - Y * 0.121364 + Z * 1.01153;
+  const gam = (c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055);
+  [r, g, b] = [r, g, b].map((c) => Math.max(0, gam(c)));
+  const m = Math.max(r, g, b, 1e-6);
+  return [r, g, b].map((c) => clamp255((c / m) * 255));
+}
+function hsRgb(h, s) {
+  s /= 100; const f = (n) => { const k = (n + h / 60) % 6; return 1 - s * Math.max(0, Math.min(k, 4 - k, 1)); };
+  return [f(5), f(3), f(1)].map((v) => clamp255(v * 255));
+}
+/** A scene target's colour as a CSS colour, for a swatch. */
+function targetCss(t) {
+  if (!t || t.state === "off") return "transparent";
+  if (t.color_temp_kelvin) return hex(kelvinRgb(t.color_temp_kelvin));
+  if (t.rgb_color) return hex(t.rgb_color);
+  if (t.xy_color) return hex(xyRgb(t.xy_color[0], t.xy_color[1]));
+  if (t.hs_color) return hex(hsRgb(t.hs_color[0], t.hs_color[1]));
+  if (t.rgbw_color) return hex(t.rgbw_color.slice(0, 3));
+  if (t.rgbww_color) return hex(t.rgbww_color.slice(0, 3));
+  return "#ffd27a";
+}
+const tMode = (t) => (t.color_entity ? "palette" : t.color_temp_kelvin && (!t.color_mode || t.color_mode === "color_temp") ? "white" : (t.xy_color || t.hs_color || t.rgb_color || t.rgbw_color || t.rgbww_color) ? "colour" : "white");
+
+Object.assign(ColorLightManagerPanel.prototype, {
+  // ---------------------------------------------------------------- Scenes (the Scene Builder)
+  _renderScenes2(st) {
+    const list = (st.built || []).map((sc) => {
+      const parts = sc.parts.map((p) => p.kind === "z2m"
+        ? `<span class="part z2m" title="One Zigbee2MQTT group command: these lights change together">${esc(p.group)} · ${p.lights.length} together</span>`
+        : `<span class="part ha" title="A command per light">${p.lights.length} one by one</span>`).join("");
+      const sw = Object.values(sc.lights).slice(0, 14).map((t) => `<span class="sw" style="background:${targetCss(t)}"></span>`).join("");
+      return `<div class="hc group"><div class="ghead"><ha-icon class="lead-icon" icon="${esc(sc.icon || "mdi:palette")}"></ha-icon>
+          <div class="gtext"><div class="gname">${esc(sc.name)}</div>
+            <div class="muted">${sc.entity_id ? `<code>${esc(sc.entity_id)}</code> · ` : ""}${Object.keys(sc.lights).length} lights</div>
+            <div class="parts">${parts}</div><div class="sws">${sw}</div>
+            ${sc.palette_changed.length ? `<div class="warntxt">A palette colour changed since this was saved (${sc.palette_changed.map(esc).join(", ")}): open it and Save to use the new colour.</div>` : ""}</div>
+          <span class="acticons">
+            ${ICON_BTN("s-apply", "mdi:play", "Start this scene", sc.id)}
+            ${ICON_BTN("s-edit", "mdi:pencil", "Edit", sc.id)}
+            ${ICON_BTN("s-delete", "mdi:trash-can-outline", "Delete", sc.id, "danger", `data-name="${esc(sc.name)}"`)}
+          </span></div></div>`;
+    }).join("");
+    return `<div class="intro muted">Scenes made here are <code>scene.*</code> entities, so a Scene Group, an automation or voice can
+      use them. Lights in a Zigbee2MQTT group that the scene fills are stored in the bulbs and change together with one group
+      command; every other light gets its own command, all sent at once.${st.z2m?.available ? "" : ` <b>Zigbee2MQTT isn't reachable over MQTT</b>, so every light is sent one by one.`}</div>
+      <div class="listhead"><button class="addbtn" data-act="s-new"><ha-icon icon="mdi:plus"></ha-icon>Scene</button></div>
+      ${list || `<div class="hc"><div class="pad muted">No scenes made here yet. Zigbee2MQTT and scenes.yaml scenes can be added to a Scene Group as they are.</div></div>`}`;
+  },
+
+  _sceneDirty() { return !this._sdraftBase || JSON.stringify(this._sdraft) !== this._sdraftBase; },
+  _sceneSaveBtn() {
+    const dirty = this._sceneDirty();
+    return `<button class="btn save ${dirty ? "accent" : "saved"}" data-act="s-save" ${dirty && !this._sbusy ? "" : "disabled"}><ha-icon icon="${dirty ? "mdi:content-save" : "mdi:check"}"></ha-icon>${this._sbusy ? "Saving…" : dirty ? "Save" : "Saved"}</button>`;
+  },
+  _syncSceneSave() { const b = this._root?.querySelector('[data-act="s-save"]'); if (b) b.outerHTML = this._sceneSaveBtn(); },
+
+  async _scenePlan() {
+    const ids = Object.keys(this._sdraft?.lights || {});
+    try { this._splan = ids.length ? (await this._hass.callWS({ type: `${DOMAIN}/scenes/plan`, lights: ids })).plan : { z2m: [], ha: [] }; }
+    catch (_) { this._splan = null; }
+    this._render();
+  },
+
+  _renderSceneEditor(st) {
+    const d = this._sdraft;
+    const lights = this._entities("light").filter((e) => !Array.isArray(this._hass.states[e]?.attributes?.entity_id));
+    const pal = st.palette || [];
+    const rows = Object.entries(d.lights).map(([eid, t]) => {
+      const mode = tMode(t), on = t.state !== "off";
+      const pct = t.brightness != null ? Math.round(t.brightness / 2.55) : "";
+      const colour = mode === "colour" ? targetCss(t) : "#ffffff";
+      return `<div class="lrow">
+        <span class="sw big" style="background:${targetCss(t)}"></span>
+        <div class="linfo"><div>${esc(this._fn(eid))}</div><code>${esc(eid)}</code></div>
+        <select data-sf="state" data-e="${esc(eid)}"><option value="on" ${on ? "selected" : ""}>On</option><option value="off" ${on ? "" : "selected"}>Off</option></select>
+        ${on ? `<label class="nums">Brightness <input type="number" min="1" max="100" data-sf="pct" data-e="${esc(eid)}" value="${pct}"> %</label>
+          <select data-sf="mode" data-e="${esc(eid)}">
+            <option value="white" ${mode === "white" ? "selected" : ""}>White</option>
+            <option value="colour" ${mode === "colour" ? "selected" : ""}>Colour</option>
+            ${pal.length ? `<option value="palette" ${mode === "palette" ? "selected" : ""}>Palette</option>` : ""}</select>
+          ${mode === "white" ? `<label class="nums"><input type="number" min="1500" max="9000" step="50" data-sf="kelvin" data-e="${esc(eid)}" value="${t.color_temp_kelvin ?? 2700}"> K</label>` : ""}
+          ${mode === "colour" ? `<input type="color" data-sf="colour" data-e="${esc(eid)}" value="${colour}">` : ""}
+          ${mode === "palette" ? `<select data-sf="palette" data-e="${esc(eid)}"><option value="">Pick a colour…</option>${pal.map((p) => `<option value="${esc(p.entity_id)}" ${p.entity_id === t.color_entity ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>` : ""}` : "<span></span><span></span><span></span>"}
+        ${ICON_BTN("s-rm", "mdi:trash-can-outline", "Remove this light", "", "danger", `data-e="${esc(eid)}"`)}
+      </div>`;
+    }).join("");
+    const plan = this._splan;
+    const planHtml = !plan ? "" : `<div class="plan">${plan.z2m.map((g) => `<span class="part z2m">${esc(g.group)}: ${g.lights.length} together (one group command)</span>`).join("")}
+      ${plan.ha.length ? `<span class="part ha">${plan.ha.length} one by one: ${plan.ha.map((e) => esc(this._fn(e))).join(", ")}</span>` : ""}</div>
+      ${plan.z2m.length ? `<div class="muted">Saving sets the ${plan.z2m.map((g) => esc(g.group)).join(" and ")} lights to these values, then stores them in the bulbs.</div>` : ""}`;
+    return `<div class="hc">
+      <div class="fold-title">${d.id ? "Edit Scene" : "New Scene"}<span class="grow"></span>
+        <button class="btn" data-act="s-cancel">Cancel</button>${this._sceneSaveBtn()}</div>
+      <div class="rowsbox">
+        <div class="srow"><div class="sinfo"><div class="stitle">Name</div><div class="sdesc">Also names its entity (Movie Night → <code>scene.movie_night</code>).</div></div>
+          <div class="sctl"><input data-sf="name" value="${esc(d.name)}" placeholder="Movie Night"></div></div>
+        <div class="srow"><div class="sinfo"><div class="stitle">Icon</div></div>
+          <div class="sctl"><input data-sf="icon" value="${esc(d.icon || "")}" placeholder="mdi:palette"></div></div>
+        <div class="srow wide"><div class="sinfo"><div class="stitle">Lights</div><div class="sdesc">Each light's value in the scene.
+          <b>Capture</b> takes what the lights are doing now; <b>Show on the lights</b> sends these values without saving.</div></div>
+          <div class="sctl">${rows || `<div class="muted">No lights yet</div>`}
+            <input data-f-s="add" list="clm-blights" placeholder="Add a light: type to search"><datalist id="clm-blights">${lights.map((e) => `<option value="${esc(e)}">${esc(this._fn(e))}</option>`).join("")}</datalist>
+            <div class="bar0 btnrow"><button class="btn small" data-act="s-capture" ${Object.keys(d.lights).length ? "" : "disabled"}><ha-icon icon="mdi:camera-outline"></ha-icon>Capture</button>
+              <button class="btn small" data-act="s-try" ${Object.keys(d.lights).length ? "" : "disabled"}><ha-icon icon="mdi:lightbulb-on-outline"></ha-icon>Show on the lights</button></div>
+            ${planHtml}</div></div>
+      </div></div>`;
+  },
+
+  _sceneField(t, committed) {
+    const d = this._sdraft; if (!d) return;
+    const f = t.dataset.sf, eid = t.dataset.e, L = eid ? d.lights[eid] : null;
+    if (f === "name") d.name = t.value;
+    else if (f === "icon") d.icon = t.value.trim();
+    else if (f === "pct" && L) { const v = Number(t.value); if (v > 0) L.brightness = Math.max(1, Math.min(255, Math.round(v * 2.55))); }
+    else if (f === "kelvin" && L) { const v = Number(t.value); if (v > 0) { L.color_temp_kelvin = v; L.color_mode = "color_temp"; } if (committed) this._render(); }
+    else if (f === "colour" && L) { const rgb = hexRgb(t.value); if (rgb) { for (const k of ["xy_color", "hs_color", "rgbw_color", "rgbww_color", "color_temp_kelvin", "color_entity"]) delete L[k]; L.rgb_color = rgb; L.color_mode = "rgb"; } if (committed) this._render(); }
+    else if (f === "state" && L) { if (t.value === "off") d.lights[eid] = { state: "off" }; else { L.state = "on"; L.brightness = L.brightness || 200; if (!L.color_temp_kelvin && !L.rgb_color && !L.xy_color && !L.hs_color) { L.color_mode = "color_temp"; L.color_temp_kelvin = 2700; } } this._render(); }
+    else if (f === "mode" && L) {
+      for (const k of ["xy_color", "hs_color", "rgb_color", "rgbw_color", "rgbww_color", "color_temp_kelvin", "color_entity"]) delete L[k];
+      if (t.value === "white") { L.color_mode = "color_temp"; L.color_temp_kelvin = 2700; }
+      else if (t.value === "colour") { L.color_mode = "rgb"; L.rgb_color = [255, 160, 60]; }
+      else { L.color_mode = undefined; L.color_entity = ""; }
+      this._render();
+    } else if (f === "palette" && L) {
+      const p = (this._state.palette || []).find((x) => x.entity_id === t.value);
+      for (const k of ["xy_color", "hs_color", "rgb_color", "rgbw_color", "rgbww_color", "color_temp_kelvin", "color_mode"]) delete L[k];
+      if (p) Object.assign(L, p.value, { state: "on", color_entity: p.entity_id }); else L.color_entity = "";
+      this._render();
+    }
+    this._syncSceneSave();
+  },
+
+  async _sceneClick(act, b) {
+    const sid = b.dataset.group;
+    const st = this._state;
+    if (act === "s-new") { this._sdraft = { name: "", icon: "", lights: {} }; this._sdraftBase = null; this._splan = null; this._render(); return; }
+    if (act === "s-edit") { const sc = st.built.find((x) => x.id === sid); this._sdraft = clone({ id: sc.id, name: sc.name, icon: sc.icon || "", lights: sc.lights }); this._sdraftBase = JSON.stringify(this._sdraft); this._scenePlan(); return; }
+    if (act === "s-apply") { this._send({ type: "scenes/apply", data: { scene_id: sid } }); return; }
+    if (act === "s-delete") { if (confirm(`Delete the scene "${b.dataset.name}"? Its entity goes, and what it stored in Zigbee2MQTT is removed.`)) this._send({ type: "scenes/delete", data: { scene_id: sid } }); return; }
+    const d = this._sdraft; if (!d) return;
+    if (act === "s-cancel") { if (this._sceneDirty() && this._sdraftBase !== null && !confirm("Discard your changes to this scene?")) return; this._sdraft = null; this._render(); return; }
+    if (act === "s-rm") { delete d.lights[b.dataset.e]; this._scenePlan(); return; }
+    if (act === "s-capture") {
+      try { const r = await this._hass.callWS({ type: `${DOMAIN}/scenes/plan`, lights: Object.keys(d.lights), capture: true }); for (const [e, t] of Object.entries(r.captured || {})) d.lights[e] = t; this._splan = r.plan; }
+      catch (err) { this._msg = { err: true, text: err?.message || String(err) }; }
+      this._render(); return;
+    }
+    if (act === "s-try") { try { await this._hass.callWS({ type: `${DOMAIN}/scenes/try`, lights: this._cleanLights(d.lights) }); } catch (err) { this._msg = { err: true, text: err?.message || String(err) }; this._render(); } return; }
+    if (act === "s-save") {
+      if (Object.values(d.lights).some((t) => t.color_entity === "")) { this._msg = { err: true, text: "Pick a palette colour for every light set to Palette." }; this._render(); return; }
+      this._sbusy = true; this._syncSceneSave();
+      try {
+        const r = await this._hass.callWS({ type: `${DOMAIN}/scenes/save`, scene: { ...d, lights: this._cleanLights(d.lights) } });
+        this._state = r;
+        const sc = r.built.find((x) => x.id === r.saved_scene);
+        this._sdraft = clone({ id: sc.id, name: sc.name, icon: sc.icon || "", lights: sc.lights });
+        this._sdraftBase = JSON.stringify(this._sdraft); this._msg = null;
+      } catch (err) { this._msg = { err: true, text: err?.message || String(err) }; }
+      this._sbusy = false; this._render();
+    }
+  },
+
+  _cleanLights(lights) {
+    const out = {};
+    for (const [e, t] of Object.entries(lights)) out[e] = Object.fromEntries(Object.entries(t).filter(([, v]) => v !== undefined && v !== ""));
+    return out;
+  },
+
+  // ---------------------------------------------------------------- Lights: Send Methods, last colours, Favorites
+  _renderLights(st) {
+    const q = (this._lq || "").toLowerCase().split(/\s+/).filter(Boolean);
+    const all = this._entities("light").filter((e) => !Array.isArray(this._hass.states[e]?.attributes?.entity_id));
+    const shown = all.filter((e) => q.every((w) => `${e} ${this._fn(e)}`.toLowerCase().includes(w)));
+    const methods = st.methods || {}, last = st.last_colors || {};
+    const rows = shown.slice(0, 200).map((e) => {
+      const m = methods[e] || {}, lc = last[e];
+      return `<div class="lrow2">
+        <span class="sw big" style="background:${lc ? targetCss(lc) : "transparent"}" title="${lc ? `Last colour, ${esc(day(lc.at))} ${esc(time(lc.at))}` : "No colour seen yet"}"></span>
+        <div class="linfo"><div>${esc(this._fn(e))}</div><code>${esc(e)}</code></div>
+        <label class="nums" title="How this light's controller wants a white sent">White as <select data-lm="white" data-e="${esc(e)}">${WHITE_FORMATS.map(([v, l]) => `<option value="${v}" ${(m.white || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+        <label class="nums" title="Send an effect in its own command (some controllers flash when colour and effect arrive together)"><input type="checkbox" data-lm="effect" data-e="${esc(e)}" ${m.effect_separate ? "checked" : ""}> Effect separately</label>
+      </div>`;
+    }).join("");
+    const favs = (st.favorites || []).map((f, i, arr) => `<div class="lrow2">
+        <span class="sw big" style="background:${targetCss({ state: "on", ...f.value })}"></span>
+        <input data-fn="${esc(f.id)}" value="${esc(f.name)}">
+        <span class="acticons">${ICON_BTN("f-up", "mdi:chevron-up", "Up", f.id, "", i ? "" : "disabled")}${ICON_BTN("f-down", "mdi:chevron-down", "Down", f.id, "", i < arr.length - 1 ? "" : "disabled")}
+        ${ICON_BTN("f-delete", "mdi:trash-can-outline", "Delete", f.id, "danger")}</span></div>`).join("");
+    return `<div class="hc"><div class="fold-title">Send Methods</div>
+        <div class="fold-intro muted">How each light's controller wants a white sent. Used for everything this integration sends (scenes,
+          the card, automations and voice through its actions). The swatch is the light's last colour, the same on every device.</div>
+        <div class="pad0"><input data-lf="q" value="${esc(this._lq || "")}" placeholder="Search lights"></div>
+        <div class="rowsbox">${rows || `<div class="pad muted">No lights match.</div>`}${shown.length > 200 ? `<div class="pad muted">${shown.length - 200} more: search to narrow.</div>` : ""}</div></div>
+      <div class="hc"><div class="fold-title">Favorites</div>
+        <div class="fold-intro muted">Colours saved from the card, shared by every device.</div>
+        <div class="listhead pad0"><input type="color" data-fadd="c" value="#ffb347"><button class="addbtn" data-act="f-add"><ha-icon icon="mdi:plus"></ha-icon>Favorite</button></div>
+        <div class="rowsbox">${favs || `<div class="pad muted">No favorites yet.</div>`}</div></div>`;
+  },
+
+  _lightsFilter(t) {
+    this._lq = t.value;
+    clearTimeout(this._lqT);
+    this._lqT = setTimeout(() => { this._render(); const i = this._root.querySelector('[data-lf="q"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 200);
+  },
+
+  _lightsMethod(t) {
+    const e = t.dataset.e, m = (this._state.methods || {})[e] || {};
+    const white = t.dataset.lm === "white" ? t.value || null : m.white || null;
+    const effect = t.dataset.lm === "effect" ? t.checked : !!m.effect_separate;
+    this._send({ type: "lights/method", data: { light: e, white, effect_separate: effect } });
+  },
+
+  _favRename(t) { this._send({ type: "favorites/update", data: { favorite: t.dataset.fn, patch: { name: t.value } } }); },
+
+  _lightsClick(act, b) {
+    const id = b.dataset.group, favs = (this._state.favorites || []).map((f) => f.id);
+    if (act === "f-add") {
+      const rgb = hexRgb(this._root.querySelector('[data-fadd="c"]')?.value) || [255, 179, 71];
+      this._send({ type: "favorites/add", data: { name: hex(rgb), value: { rgb_color: rgb } } }); return;
+    }
+    if (act === "f-delete") { this._send({ type: "favorites/delete", data: { favorite: id } }); return; }
+    const i = favs.indexOf(id);
+    if (act === "f-up" && i > 0) { [favs[i - 1], favs[i]] = [favs[i], favs[i - 1]]; this._send({ type: "favorites/order", data: { ids: favs } }); }
+    if (act === "f-down" && i >= 0 && i < favs.length - 1) { [favs[i + 1], favs[i]] = [favs[i], favs[i + 1]]; this._send({ type: "favorites/order", data: { ids: favs } }); }
+  },
+});
 
 if (!customElements.get("color-light-manager-panel")) customElements.define("color-light-manager-panel", ColorLightManagerPanel);

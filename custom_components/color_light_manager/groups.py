@@ -413,7 +413,7 @@ class SceneGroup:
             raise ServiceValidationError(f"Not in {self.group['name']}: {', '.join(stray)}")
         if not ids:
             return
-        await self.hass.services.async_call("light", "turn_on", {**data, ATTR_ENTITY_ID: ids}, blocking=True)
+        await self.manager.async_lights_on(ids, data)
 
     def info(self) -> dict[str, Any]:
         z2m = self.manager.z2m
@@ -441,6 +441,7 @@ class SceneGroupManager:
         self.source = source
         self.groups: dict[str, SceneGroup] = {}
         self.z2m = None  # Z2M, when Zigbee2MQTT is reachable over MQTT
+        self.methods_fn = None  # -> {light: Send Method}
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY_GROUPS)
         self._unsubs: list[Callable[[], None]] = []
 
@@ -457,6 +458,34 @@ class SceneGroupManager:
                 data["transition"] = transition
             jobs.append(self.hass.services.async_call("light", "turn_off", data, blocking=True))
         await asyncio.gather(*jobs)
+
+    async def async_lights_on(self, ids: list[str], data: dict[str, Any]) -> None:
+        """light.turn_on with each light's Send Method: a white goes in the format its controller wants, and an
+        effect in its own command where it must. Lights that need the same data share one call."""
+        import asyncio  # noqa: PLC0415
+
+        from .apply import white_data  # noqa: PLC0415
+
+        methods = self.methods_fn() if self.methods_fn else {}
+        k = data.get("color_temp_kelvin")
+        batches: dict[str, tuple[dict[str, Any], list[str], Any]] = {}
+        for eid in ids:
+            m = methods.get(eid) or {}
+            d = dict(data)
+            if k is not None and m.get("white", "kelvin") != "kelvin":
+                d.pop("color_temp_kelvin")
+                d.update(white_data(k, m["white"]))
+            effect = d.pop("effect", None) if m.get("effect_separate") and len(d) > 1 else None
+            key = repr(sorted(d.items())) + repr(effect)
+            batches.setdefault(key, (d, [], effect))[1].append(eid)
+
+        async def _send(d, group, effect) -> None:
+            await self.hass.services.async_call("light", "turn_on", {**d, ATTR_ENTITY_ID: group}, blocking=True)
+            if effect:
+                await self.hass.services.async_call("light", "turn_on", {ATTR_ENTITY_ID: group, "effect": effect},
+                                                    blocking=True)
+
+        await asyncio.gather(*(_send(d, g, e) for d, g, e in batches.values()))
 
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}

@@ -31,15 +31,19 @@ from homeassistant.helpers.typing import ConfigType
 from .const import CONF_Z2M_BASE, DOMAIN, SERVICE_MEASURE, SERVICE_PLAY_AND_RECORD, SERVICE_SCAN
 from .admin import DATA_ADMIN, async_remove_admin, async_setup_admin
 from .jobs import Jobs
+from .builder import BuiltScenes
 from .groups import SceneGroupManager
+from .lights import LightSettings
 from .recorder import SceneCopies, get_copies
 from .results import ResultsLog
+from .scene import DATA_BUILT
 from .select import DATA_GROUPS
 from .sources import ScenesYamlSource
 from .z2m import DEFAULT_BASE, Z2M
 
 _LOGGER = logging.getLogger(__name__)
-PLATFORMS = [Platform.BUTTON, Platform.SELECT]
+DATA_LIGHTS = f"{DOMAIN}_lights"
+PLATFORMS = [Platform.BUTTON, Platform.SCENE, Platform.SELECT]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 RECORD_SCHEMA = vol.Schema(
@@ -149,12 +153,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data[DOMAIN] = copies
     log = ResultsLog(hass)
     await log.async_load()
-    source = ScenesYamlSource(hass, lambda: copies.scenes_path, lambda: copies.recordings)
+    lights = LightSettings(hass)
+    await lights.async_load()
+    hass.data[DATA_LIGHTS] = lights
+    source = ScenesYamlSource(hass, lambda: copies.scenes_path, lambda: copies.recordings,
+                              lambda: hass.data.get(DATA_BUILT))
     groups = SceneGroupManager(hass, source)
     await groups.async_load()
     z2m = Z2M(hass, entry.options.get(CONF_Z2M_BASE) or DEFAULT_BASE)
     await z2m.async_start()
     groups.z2m = z2m
+    groups.methods_fn = lambda: lights.methods
+    built = BuiltScenes(hass, lambda: groups.z2m, lambda: lights.methods)
+    await built.async_load()
+    hass.data[DATA_BUILT] = built
     entry.async_on_unload(z2m.stop)
     entry.async_on_unload(z2m.on_change(lambda: [g.evaluate() for g in groups.groups.values()] and None))
 
@@ -164,7 +176,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry.async_on_unload(hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, _devices_changed))
     hass.data[DATA_GROUPS] = groups
-    await async_setup_admin(hass, Jobs(hass, copies, log), groups)
+    await async_setup_admin(hass, Jobs(hass, copies, log), groups, built, lights)
 
     debouncer = Debouncer(hass, _LOGGER, cooldown=2.0, immediate=False, function=copies.async_scan)
 
@@ -186,11 +198,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     @callback
     def _started(_event: Event | None = None) -> None:
         groups.start()
+        lights.start()
         _scenes_changed()
 
+    entry.async_on_unload(lights.stop)
     if hass.state is CoreState.running:
         await copies.async_scan()
         groups.start()
+        lights.start()
     else:
         entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _started))
     entry.async_on_unload(groups.stop)
@@ -224,5 +239,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             await jobs.log.async_flush()
         hass.data.pop(DOMAIN, None)
         hass.data.pop(DATA_GROUPS, None)
+        hass.data.pop(DATA_BUILT, None)
+        if (lights := hass.data.pop(DATA_LIGHTS, None)) is not None:
+            await lights.async_flush()
     return ok
 

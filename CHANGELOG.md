@@ -1,5 +1,23 @@
 # Changelog
 
+## v2026.12.16.12
+
+- **Scene Builder (Scenes tab).** Make and edit scenes from any lights: each light On or Off, its brightness, and a
+  white (Kelvin), a colour, or a **palette** colour (your Color Entities). **Capture** takes what the lights are doing
+  now; **Show on the lights** sends the values without saving.
+  - Each scene is a `scene.*` entity, so Scene Groups, automations and voice can use it.
+  - It's applied in **parts**, all at once: one Zigbee2MQTT group command for each Z2M group the scene fills (stored
+    in the bulbs, so those lights change together), and a command per light for the rest. The editor shows the split
+    before you save. Saving sets the Z2M lights to the values, then stores them; deleting removes them from Z2M.
+  - A scene whose palette colour has changed since it was saved says so.
+  - Scene Groups match a built scene by its values.
+- **Lights tab.**
+  - **Send Methods** per light (moved from the card): send a white as Kelvin, xy, hue/saturation, RGB, RGBW or
+    RGBWW, and an effect in its own command. Used by everything the integration sends, including
+    `color_light_manager.turn_on`.
+  - Each light's **last colour**, kept in Home Assistant (the same on every device).
+  - **Favorites**, shared by every device: add, rename, reorder, delete.
+
 ## v2026.12.16.11
 
 - **Play & record is now Learn.** It keeps what each light does in the integration (for Scene Groups' matching) and

@@ -54,6 +54,113 @@ def group_state(hass: HomeAssistant) -> list[dict[str, Any]]:
     return out
 
 
+def builder_state(hass: HomeAssistant) -> dict[str, Any]:
+    data = hass.data.get(DATA_ADMIN, {})
+    built, lights = data.get("built"), data.get("lights")
+    if built is None or lights is None:
+        return {}
+    return {
+        "built": [built.info(sc) for sc in built.scenes.values()],
+        "palette": built.palette(),
+        "methods": lights.methods,
+        "last_colors": lights.last_colors,
+        "favorites": lights.favorites,
+    }
+
+
+def _built(hass: HomeAssistant):
+    b = hass.data.get(DATA_ADMIN, {}).get("built")
+    if b is None:
+        raise HomeAssistantError(f"{NAME} isn't set up")
+    return b
+
+
+def _lights(hass: HomeAssistant):
+    lt = hass.data.get(DATA_ADMIN, {}).get("lights")
+    if lt is None:
+        raise HomeAssistantError(f"{NAME} isn't set up")
+    return lt
+
+
+def _run_ws(fn):
+    """A websocket command that runs fn(hass, msg) -> extra result fields, then answers with the page's state."""
+
+    async def handler(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+        try:
+            extra = await fn(hass, msg) or {}
+        except HomeAssistantError as err:
+            connection.send_error(msg["id"], "failed", str(err))
+            return
+        connection.send_result(msg["id"], {**state(hass), **extra})
+
+    return handler
+
+
+def _cmd(type_: str, schema: dict, fn):
+    return websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/{type_}", **schema})(
+        websocket_api.require_admin(websocket_api.async_response(_run_ws(fn))))
+
+
+async def _b_plan(hass, msg):
+    b = _built(hass)
+    return {"plan": b.plan(msg["lights"]), "captured": b.capture(msg["lights"]) if msg.get("capture") else None}
+
+
+async def _b_save(hass, msg):
+    sc = await _built(hass).async_save(msg["scene"])
+    return {"saved_scene": sc["id"]}
+
+
+async def _b_delete(hass, msg):
+    await _built(hass).async_delete(msg["scene_id"])
+
+
+async def _b_apply(hass, msg):
+    await _built(hass).async_apply(msg["scene_id"])
+
+
+async def _b_try(hass, msg):
+    """Show the values on the lights without saving (a command per light)."""
+    from .apply import async_apply_targets  # noqa: PLC0415
+
+    await async_apply_targets(hass, msg["lights"], methods=_lights(hass).methods)
+
+
+async def _l_method(hass, msg):
+    await _lights(hass).async_set_method(msg["light"], msg.get("white"), msg.get("effect_separate", False))
+
+
+async def _f_add(hass, msg):
+    return {"favorite": await _lights(hass).async_add_favorite(msg.get("name", ""), msg["value"])}
+
+
+async def _f_update(hass, msg):
+    await _lights(hass).async_update_favorite(msg["favorite"], msg.get("patch") or {})
+
+
+async def _f_delete(hass, msg):
+    await _lights(hass).async_delete_favorite(msg["favorite"])
+
+
+async def _f_order(hass, msg):
+    await _lights(hass).async_order_favorites(msg["ids"])
+
+
+BUILDER_COMMANDS = [
+    _cmd("scenes/plan", {vol.Required("lights"): [str], vol.Optional("capture", default=False): bool}, _b_plan),
+    _cmd("scenes/save", {vol.Required("scene"): dict}, _b_save),
+    _cmd("scenes/delete", {vol.Required("scene_id"): str}, _b_delete),
+    _cmd("scenes/apply", {vol.Required("scene_id"): str}, _b_apply),
+    _cmd("scenes/try", {vol.Required("lights"): dict}, _b_try),
+    _cmd("lights/method", {vol.Required("light"): str, vol.Optional("white"): vol.Any(None, str),
+                           vol.Optional("effect_separate", default=False): bool}, _l_method),
+    _cmd("favorites/add", {vol.Optional("name", default=""): str, vol.Required("value"): dict}, _f_add),
+    _cmd("favorites/update", {vol.Required("favorite"): str, vol.Optional("patch"): dict}, _f_update),
+    _cmd("favorites/delete", {vol.Required("favorite"): str}, _f_delete),
+    _cmd("favorites/order", {vol.Required("ids"): [str]}, _f_order),
+]
+
+
 def z2m_state(hass: HomeAssistant) -> dict[str, Any]:
     z = _groups(hass).z2m
     if z is None:
@@ -80,6 +187,7 @@ def state(hass: HomeAssistant) -> dict[str, Any]:
         "settle": copies.settle,
         "groups": group_state(hass),
         "z2m": z2m_state(hass),
+        **builder_state(hass),
         "recorded": {src: r.get("config_id") for src, r in copies.recordings.items()},
         "scenes_file": copies.options.get("scenes_file") or "scenes.yaml",
     }
@@ -234,13 +342,17 @@ async def ws_group_act(hass: HomeAssistant, connection: websocket_api.ActiveConn
     connection.send_result(msg["id"], state(hass))
 
 
-async def async_setup_admin(hass: HomeAssistant, jobs: Jobs, groups: SceneGroupManager) -> None:
+async def async_setup_admin(hass: HomeAssistant, jobs: Jobs, groups: SceneGroupManager, built=None,
+                            lights=None) -> None:
     """Register the commands, the page file and the panel (the commands and files once)."""
     data = hass.data.setdefault(DATA_ADMIN, {})
     data["jobs"] = jobs
     data["groups"] = groups
+    data["built"] = built
+    data["lights"] = lights
     if not data.get("commands"):
-        for command in (ws_state, ws_run, ws_verdict, ws_clear, ws_copies_remove, ws_group_save, ws_group_import, ws_group_delete, ws_group_act):
+        for command in (ws_state, ws_run, ws_verdict, ws_clear, ws_copies_remove, ws_group_save, ws_group_import, ws_group_delete, ws_group_act,
+                        *BUILDER_COMMANDS):
             websocket_api.async_register_command(hass, command)
         data["commands"] = True
     if not data.get("static"):
@@ -278,6 +390,8 @@ async def async_setup_admin(hass: HomeAssistant, jobs: Jobs, groups: SceneGroupM
 def async_remove_admin(hass: HomeAssistant) -> None:
     data = hass.data.get(DATA_ADMIN, {})
     data.pop("groups", None)
+    data.pop("built", None)
+    data.pop("lights", None)
     jobs: Jobs | None = data.pop("jobs", None)
     if jobs is not None:
         jobs.cancel()

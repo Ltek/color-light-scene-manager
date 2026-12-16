@@ -132,9 +132,13 @@ class Jobs:
         self.step = f"{self._n(scene)}: {'HA copy' if copy else 'Z2M scene'}"
         r = await self.copies.async_measure(scene, copy=copy)
         how = "HA copy (a command per light)" if copy else "Z2M scene (one group command)"
-        self.log.add("play", f"Played {self._n(scene)}: {how}", scene=scene, details=[
+        details = [
             f"HA heard from {r['lights_reported']}/{r['lights_total']} lights between {_ms(r['first_ms'])} and "
-            f"{_ms(r['last_first_ms'])} (when Zigbee2MQTT reported them, not when they changed)"],
+            f"{_ms(r['last_first_ms'])} (when Zigbee2MQTT reported them, not when they changed)",
+            f"{r['changed']} lights changed; {r['commands']} light commands sent"
+            + (f"; {len(r['on_before'])} still showed on when it started: {', '.join(r['on_before'])}" if r["on_before"] else ""),
+        ]
+        self.log.add("play", f"Played {self._n(scene)}: {how}", scene=scene, ok=r["lights_reported"] > 0, details=details,
             data={"copy": copy, "spread": r["spread_ms"]})
 
     # ---- compare

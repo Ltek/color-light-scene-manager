@@ -170,3 +170,16 @@ async def test_play_ends_while_lights_keep_resending(theater, ws):
     res = (await ws("state"))["result"]["results"]
     assert res[-1]["kind"] == "play", res[-1]
     assert took < 5, took  # the time limit is 10 s here: it settled, it didn't time out
+
+
+async def test_play_diagnostics(theater, ws):
+    hass = theater.hass
+    assert (await ws("run", action="record", scene=DINNER))["success"]
+    await _done(hass)
+    for action in ("play_z2m", "play_ha"):
+        assert (await ws("run", action=action, scene=DINNER))["success"]
+        await _done(hass)
+    z, h = [r for r in (await ws("state"))["result"]["results"] if r["kind"] == "play"][-2:]
+    assert "0 light commands sent" in z["details"][1], z  # one group command, no light service calls
+    assert "light commands sent" in h["details"][1] and "0 light commands" not in h["details"][1], h
+    assert "still showed on" not in h["details"][1]

@@ -1,5 +1,13 @@
 # Changelog
 
+## v2026.12.16.9
+
+- **Fix: a play could start before Home Assistant saw the lights go off.** It waited at most 3 s for the off, and
+  Zigbee2MQTT can be slower; an HA scene then skips the lights HA still shows as it wants them, so nothing changed
+  ("0/12 lights"). Plays now wait until every light shows off (up to the time limit).
+- Each ▶ play's result says how many lights changed, how many light commands were sent, and any light that still
+  showed on when the scene started; a play where no light reported is marked as failed.
+
 ## v2026.12.16.8
 
 - **Fix: ▶ Z2M scene, ▶ HA copy, Compare and Play & record could wait a minute or more** before finishing. They wait

@@ -17,6 +17,7 @@ from typing import Any
 
 from homeassistant.const import (
     ATTR_ENTITY_ID,
+    EVENT_CALL_SERVICE,
     EVENT_STATE_CHANGED,
     EVENT_STATE_REPORTED,
     STATE_OFF,
@@ -52,6 +53,8 @@ class PlayResult:
     settled_ms: float  # call → no light reported for `settle` seconds
     timed_out: bool
     lights: dict[str, LightWatch] = field(default_factory=dict)
+    on_before: list[str] = field(default_factory=list)  # lights HA showed on when the scene was called
+    commands: int = 0  # light service calls the scene made (0 for a Zigbee2MQTT scene: one MQTT message)
 
     @property
     def reported(self) -> list[str]:
@@ -81,6 +84,9 @@ class PlayResult:
             "spread_ms": round(max(firsts) - min(firsts), 1) if firsts else None,
             "done_ms": max(lasts) if lasts else None,
             "missing": self.missing,
+            "on_before": self.on_before,
+            "commands": self.commands,
+            "changed": sum(1 for w in self.lights.values() if w.changes),
             "per_light": {
                 e: {"first_ms": self._ms(w.first), "last_change_ms": self._ms(w.last_change),
                     "reports": w.reports, "changes": w.changes}
@@ -146,8 +152,10 @@ async def async_reset_off(hass: HomeAssistant, lights: list[str], wait: float, t
     if not on:
         return
     await hass.services.async_call("light", "turn_off", {ATTR_ENTITY_ID: on}, blocking=True)
+    # Wait until HA shows every one off (Zigbee2MQTT can take seconds to report it). Playing an HA scene before then
+    # does nothing to a light HA still shows as the scene wants it: the scene skips lights that already match.
     start = time.monotonic()
-    while time.monotonic() - start < min(wait, timeout):
+    while time.monotonic() - start < timeout:
         if all((s := hass.states.get(e)) is None or s.state != STATE_ON for e in on):
             break
         await asyncio.sleep(0.05)
@@ -210,7 +218,18 @@ async def async_play_and_watch(
             # second or so (state_reported), which would keep the wait going until its time limit.
             last[0] = time.monotonic()
 
+    commands = [0]
+
+    @callback
+    def _on_call(event: Event) -> None:
+        if event.data.get("domain") == "light":
+            ids = (event.data.get("service_data") or {}).get(ATTR_ENTITY_ID) or []
+            ids = [ids] if isinstance(ids, str) else ids
+            commands[0] += sum(1 for e in ids if e in watch)
+
+    on_before = [e for e in lights if (st := hass.states.get(e)) is not None and st.state == STATE_ON]
     unsubs = [
+        hass.bus.async_listen(EVENT_CALL_SERVICE, _on_call),
         hass.bus.async_listen(EVENT_STATE_CHANGED, _on_event, event_filter=_filter),
         hass.bus.async_listen(EVENT_STATE_REPORTED, _on_event, event_filter=_filter),
     ]
@@ -228,4 +247,4 @@ async def async_play_and_watch(
     finally:
         for unsub in unsubs:
             unsub()
-    return PlayResult(scene, called_at, call_ms, settled_ms, timed_out, watch)
+    return PlayResult(scene, called_at, call_ms, settled_ms, timed_out, watch, on_before, commands[0])

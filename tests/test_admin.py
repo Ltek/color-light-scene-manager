@@ -60,7 +60,7 @@ async def test_state_lists_scenes(theater, ws):
     assert {s["source_scene"] for s in st["scenes"]} >= {COMFORT, DINNER}
     dinner = next(s for s in st["scenes"] if s["source_scene"] == DINNER)
     assert dinner["name"] == "theater lighting all 4 theater scene dinner".title() or dinner["name"]
-    assert dinner["copy_entity_id"] is None and st["running"] is None
+    assert dinner["learned"] is False and st["running"] is None
 
 
 async def test_check_record_compare_verdict_report_clear(theater, ws):
@@ -72,15 +72,15 @@ async def test_check_record_compare_verdict_report_clear(theater, ws):
     await _done(hass)
     st = (await ws("state"))["result"]
     assert st["results"][0]["kind"] == "check" and "4 scene(s)" in st["results"][0]["title"]
-    assert st["results"][1]["kind"] == "error" and "no HA copy" in st["results"][1]["title"]
+    assert st["results"][1]["kind"] == "error" and "isn't learned" in st["results"][1]["title"]
 
     assert (await ws("run", action="record", scene=DINNER))["success"]
     await _done(hass)
     st = (await ws("state"))["result"]
     rec = st["results"][-1]
-    assert rec["kind"] == "record" and rec["ok"] and "5 lights" in rec["title"], rec
+    assert rec["kind"] == "record" and rec["ok"] and "learned: 5 lights" in rec["title"], rec
     assert any("Didn't report" in d for d in rec["details"])  # the lamp
-    assert next(s for s in st["scenes"] if s["source_scene"] == DINNER)["copy_entity_id"]
+    assert next(s for s in st["scenes"] if s["source_scene"] == DINNER)["learned"]
 
     assert (await ws("run", action="compare", scene=DINNER))["success"]
     await _done(hass)
@@ -142,7 +142,7 @@ async def test_play_one_way(theater, ws):
         await _done(hass)
     plays = [r for r in (await ws("state"))["result"]["results"] if r["kind"] == "play"]
     assert [p["data"]["copy"] for p in plays] == [False, True]
-    assert "Z2M scene" in plays[0]["title"] and "HA copy" in plays[1]["title"]
+    assert "Z2M scene" in plays[0]["title"] and "learned values" in plays[1]["title"]
 
 
 async def test_play_ends_while_lights_keep_resending(theater, ws):

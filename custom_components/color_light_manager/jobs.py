@@ -60,12 +60,12 @@ class Jobs:
                 raise HomeAssistantError(f"{scene} isn't a scene to copy")
         jobs = {
             "check": ("Check", lambda: self._check()),
-            "record": (f"Play & record {self._n(scene)}", lambda: self._record([scene])),
-            "record_all": ("Play & record all", lambda: self._record(scenes)),
+            "record": (f"Learn {self._n(scene)}", lambda: self._record([scene])),
+            "record_all": ("Learn all", lambda: self._record(scenes)),
             "compare": (f"Compare {self._n(scene)}", lambda: self._compare(scene)),
             "rounds": (f"{rounds} rounds", lambda: self._rounds(scenes, rounds)),
             "play_z2m": (f"Play {self._n(scene)} (Z2M scene)", lambda: self._play_one(scene, False)),
-            "play_ha": (f"Play {self._n(scene)} (HA copy)", lambda: self._play_one(scene, True)),
+            "play_ha": (f"Play {self._n(scene)} (HA, a command per light)", lambda: self._play_one(scene, True)),
         }
         if action not in jobs:
             raise HomeAssistantError(f"Unknown action {action}")
@@ -101,19 +101,20 @@ class Jobs:
         details = []
         for c in found:
             copy = self.copies.copy_entity_id(c.scene)
+            learned = self.copies.learned(c.scene)
             details.append(f"{self._n(c.scene)} ({c.scene}): {len(c.lights)} lights, "
-                           f"{'copy ' + copy if copy else 'no copy yet'}")
+                           f"{'learned' if learned else 'not learned yet'}{', HA copy ' + copy if copy else ''}")
             details.append("    " + ", ".join(c.lights))
         self.log.add("check", f"Check: {len(found)} scene(s) to copy", details=details)
 
     # ---- Play & record
     async def _record(self, scenes: list[str]) -> None:
         for scene in scenes:
-            self.step = f"Recording {self._n(scene)}"
+            self.step = f"Learning {self._n(scene)}"
             try:
                 r = await self.copies.async_play_and_record(scene)
             except HomeAssistantError as err:
-                self.log.add("record", f"{self._n(scene)}: not recorded: {err}", scene=scene, ok=False)
+                self.log.add("record", f"{self._n(scene)}: not learned: {err}", scene=scene, ok=False)
                 continue
             details = [f"Recorded: {', '.join(r['lights'])}"]
             if r.get("off_in_scene"):
@@ -122,16 +123,17 @@ class Jobs:
                 details.append(f"Didn't report, so not recorded: {', '.join(r['skipped'])}")
             details.append(f"Start spread {_ms(r['spread_ms'])}, settled {_ms(r['settled_ms'])}"
                            + (" (timed out)" if r["timed_out"] else ""))
-            self.log.add("record", f"{self._n(scene)} recorded → {r['copy_entity_id'] or r['config_id']}: "
-                         f"{len(r['lights'])} lights", scene=scene, details=details,
+            where = f", HA copy {r['copy_entity_id']}" if r.get("copy_entity_id") else ""
+            self.log.add("record", f"{self._n(scene)} learned: {len(r['lights'])} lights{where}",
+                         scene=scene, details=details,
                          data={"copy": r["copy_entity_id"]})
             await asyncio.sleep(2)
 
     # ---- play one way, to watch
     async def _play_one(self, scene: str, copy: bool) -> None:
-        self.step = f"{self._n(scene)}: {'HA copy' if copy else 'Z2M scene'}"
+        self.step = f"{self._n(scene)}: {'HA, a command per light' if copy else 'Z2M scene'}"
         r = await self.copies.async_measure(scene, copy=copy)
-        how = "HA copy (a command per light)" if copy else "Z2M scene (one group command)"
+        how = "HA, its learned values (a command per light)" if copy else "Z2M scene (one group command)"
         details = [
             f"HA heard from {r['lights_reported']}/{r['lights_total']} lights between {_ms(r['first_ms'])} and "
             f"{_ms(r['last_first_ms'])} (when Zigbee2MQTT reported them, not when they changed)",
@@ -146,13 +148,13 @@ class Jobs:
         self.step = f"{self._n(scene)}: Z2M scene"
         z = await self.copies.async_measure(scene)
         await asyncio.sleep(COMPARE_GAP)
-        self.step = f"{self._n(scene)}: HA copy"
+        self.step = f"{self._n(scene)}: HA, a command per light"
         h = await self.copies.async_measure(scene, copy=True)
         return z, h
 
     async def _compare(self, scene: str) -> None:
-        if self.copies.copy_entity_id(scene) is None:
-            raise HomeAssistantError(f"{self._n(scene)} has no HA copy yet: Play & record it first")
+        if not self.copies.learned(scene):
+            raise HomeAssistantError(f"{self._n(scene)} isn't learned yet: press Learn first")
         z, h = await self._pair(scene)
         order = ", ".join(f"{e.split('.', 1)[1]} {_ms(v['first_ms'])}" for e, v in h["per_light"].items())
         self.log.add(
@@ -171,9 +173,9 @@ class Jobs:
 
     # ---- rounds
     async def _rounds(self, scenes: list[str], rounds: int) -> None:
-        scenes = [s for s in scenes if self.copies.copy_entity_id(s)]
+        scenes = [s for s in scenes if self.copies.learned(s)]
         if not scenes:
-            raise HomeAssistantError("No scene has an HA copy yet: Play & record first")
+            raise HomeAssistantError("No scene is learned yet: press Learn first")
         got: dict[str, dict[str, list[float]]] = {s: {"z2m": [], "ha": []} for s in scenes}
         for n in range(1, rounds + 1):
             for scene in scenes:

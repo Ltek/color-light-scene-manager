@@ -135,6 +135,17 @@ def ws_verdict(hass: HomeAssistant, connection: websocket_api.ActiveConnection, 
     connection.send_result(msg["id"], state(hass))
 
 
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/copies/remove"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_copies_remove(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    jobs = _jobs(hass)
+    removed = await jobs.copies.async_remove_copies()
+    jobs.log.add("record", f"Removed {len(removed)} HA {'copy' if len(removed) == 1 else 'copies'} from scenes.yaml",
+                 details=removed)
+    connection.send_result(msg["id"], state(hass))
+
+
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/clear"})
 @websocket_api.require_admin
 @callback
@@ -229,7 +240,7 @@ async def async_setup_admin(hass: HomeAssistant, jobs: Jobs, groups: SceneGroupM
     data["jobs"] = jobs
     data["groups"] = groups
     if not data.get("commands"):
-        for command in (ws_state, ws_run, ws_verdict, ws_clear, ws_group_save, ws_group_import, ws_group_delete, ws_group_act):
+        for command in (ws_state, ws_run, ws_verdict, ws_clear, ws_copies_remove, ws_group_save, ws_group_import, ws_group_delete, ws_group_act):
             websocket_api.async_register_command(hass, command)
         data["commands"] = True
     if not data.get("static"):

@@ -15,6 +15,7 @@ from .const import (
     CONF_SCENES_FILE,
     CONF_SETTLE,
     CONF_TIMEOUT,
+    CONF_WRITE_COPIES,
     CONF_Z2M_BASE,
     DEFAULT_EXCLUDE,
     DEFAULT_SCENES_FILE,
@@ -59,6 +60,7 @@ class ColorLightManagerOptions(OptionsFlow):
                 vol.Required(CONF_TIMEOUT, default=opts.get(CONF_TIMEOUT, DEFAULT_TIMEOUT)): selector.NumberSelector(
                     selector.NumberSelectorConfig(min=5, max=120, step=1, unit_of_measurement="s")
                 ),
+                vol.Required(CONF_WRITE_COPIES, default=opts.get(CONF_WRITE_COPIES, False)): bool,
                 vol.Required(CONF_Z2M_BASE, default=opts.get(CONF_Z2M_BASE, "zigbee2mqtt")): str,
             }
         )

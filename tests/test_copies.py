@@ -50,8 +50,32 @@ async def test_buttons_one_per_candidate_plus_all(theater):
     assert {s.attributes.get("source_scene") for s in states} == {*theater.hass.data[DOMAIN].candidates, None}
 
 
+async def test_learn_keeps_values_and_writes_nothing(theater):
+    hass: HomeAssistant = theater.hass
+    before = theater.path.read_text()
+    res = await hass.services.async_call(DOMAIN, "learn", {"scene": DINNER_ID}, blocking=True, return_response=True)
+    assert res["copy_entity_id"] is None and res["config_id"] is None
+    assert theater.path.read_text() == before  # scenes.yaml untouched
+    copies = hass.data[DOMAIN]
+    assert copies.learned(DINNER_ID)
+    assert copies.recordings[DINNER_ID]["targets"]["light.floor"] == {"state": "off"}
+    assert res["off_in_scene"] == ["light.floor"]
+    # Learned values make the scene readable for matching
+    from custom_components.color_light_manager.select import DATA_GROUPS
+
+    assert DATA_GROUPS in hass.data and hass.data[DATA_GROUPS].source.targets(DINNER_ID) is not None
+    # ▶ HA sends those values a command per light, from all off
+    out = await hass.services.async_call(DOMAIN, "measure", {"scene": DINNER_ID, "copy": True}, blocking=True,
+                                         return_response=True)
+    assert out["commands"] == 5 and out["changed"] == 4  # the 5 learned lights; the floor was already off
+    for eid, vals in DINNER.items():
+        st = hass.states.get(eid)
+        assert (st.state == "off") if vals is None else (st.attributes["brightness"] == vals["brightness"]), eid
+
+
 async def test_play_and_record_writes_a_copy(theater):
     hass: HomeAssistant = theater.hass
+    hass.data[DOMAIN].options["write_copies"] = True
     hass.states.async_set("light.theater_all", "on", hass.states.get("light.theater_all").attributes)
     res = await hass.services.async_call(
         DOMAIN, "play_and_record", {"scene": DINNER_ID}, blocking=True, return_response=True
@@ -86,6 +110,7 @@ async def test_play_and_record_writes_a_copy(theater):
 
 async def test_rerecord_replaces_the_same_copy(theater):
     hass = theater.hass
+    hass.data[DOMAIN].options["write_copies"] = True
     first = await hass.services.async_call(DOMAIN, "play_and_record", {"scene": COMFORT_ID},
                                            blocking=True, return_response=True)
     second = await hass.services.async_call(DOMAIN, "play_and_record", {"scene": COMFORT_ID},
@@ -114,7 +139,7 @@ async def test_measure_z2m_against_copy(theater):
 
 
 async def test_measure_copy_before_recording_fails(theater):
-    with pytest.raises(HomeAssistantError, match="no Home Assistant copy"):
+    with pytest.raises(HomeAssistantError, match="hasn't been learned"):
         await theater.hass.services.async_call(DOMAIN, "measure", {"scene": DINNER_ID, "copy": True},
                                                blocking=True, return_response=True)
 
@@ -151,7 +176,7 @@ async def test_record_button_notifies(theater):
     await hass.services.async_call("button", "press", {"entity_id": button}, blocking=True)
     await hass.async_block_till_done(wait_background_tasks=True)
     st = hass.states.get(button)
-    assert st.attributes["copy_entity_id"] is not None
+    assert st.attributes["learned"] is True
     assert st.attributes["recorded_lights"] == 5
 
 
@@ -162,3 +187,20 @@ async def test_copy_name_drops_z2m_group(hass):
     assert copy_name(hass, DINNER_ID) == "Theater Scene Dinner (HA)"
     hass.states.async_set("scene.x", "unknown", {"friendly_name": "Movie_Night"})
     assert copy_name(hass, "scene.x") == "Movie Night (HA)"
+
+
+async def test_remove_copies(theater, hass_ws_client):
+    hass = theater.hass
+    hass.data[DOMAIN].options["write_copies"] = True
+    await hass.services.async_call(DOMAIN, "learn", {"scene": COMFORT_ID}, blocking=True, return_response=True)
+    assert hass.data[DOMAIN].copy_entity_id(COMFORT_ID)
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": f"{DOMAIN}/copies/remove"})
+    msg = await client.receive_json()
+    assert msg["success"]
+    await hass.async_block_till_done()
+    assert hass.data[DOMAIN].copy_entity_id(COMFORT_ID) is None
+    assert hass.data[DOMAIN].learned(COMFORT_ID)  # the values stay
+    from homeassistant.util.yaml import load_yaml
+
+    assert [e["id"] for e in load_yaml(str(theater.path))] == ["steel"]

@@ -1,3 +1,26 @@
+learn:
+  fields: &learn_fields
+    scene:
+      required: true
+      selector:
+        entity:
+          domain: scene
+    lights:
+      selector:
+        entity:
+          domain: light
+          multiple: true
+    reset:
+      default: true
+      selector:
+        boolean: {}
+    name:
+      selector:
+        text: {}
+    include_unreported:
+      default: false
+      selector:
+        boolean: {}
 play_and_record:
   fields:
     scene:

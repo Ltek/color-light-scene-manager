@@ -101,9 +101,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         found = await copies.async_scan()
         return {"candidates": [copies.candidate_info(c.scene) | {"name": c.name} for c in found]}
 
-    hass.services.async_register(
-        DOMAIN, SERVICE_PLAY_AND_RECORD, _record, RECORD_SCHEMA, supports_response=SupportsResponse.OPTIONAL
-    )
+    for name in ("learn", SERVICE_PLAY_AND_RECORD):  # play_and_record: the first builds' name
+        hass.services.async_register(
+            DOMAIN, name, _record, RECORD_SCHEMA, supports_response=SupportsResponse.OPTIONAL
+        )
     hass.services.async_register(
         DOMAIN, SERVICE_MEASURE, _measure, MEASURE_SCHEMA, supports_response=SupportsResponse.OPTIONAL
     )

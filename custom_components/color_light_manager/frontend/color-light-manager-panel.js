@@ -3,7 +3,7 @@
 // them into scenes.yaml, compare each with its copy, and keep the results. Scene Groups: a set of lights and the
 // scenes that replace each other on them; the page edits them and shows which scene each is in, and why. Plain JS,
 // no build step.
-// Version: v2026.12.16.10
+// Version: v2026.12.16.11
 
 const DOMAIN = "color_light_manager";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -105,6 +105,10 @@ class ColorLightManagerPanel extends HTMLElement {
     }
     if (act === "clear") { if (confirm("Clear every result?")) this._send({ type: "clear", data: {} }); return; }
     if (act === "copy") { this._copyReport(); return; }
+    if (act === "remove-copies") {
+      if (confirm("Take the HA copies this integration wrote out of scenes.yaml? The learned values are kept, and a backup of scenes.yaml is beside it.")) this._send({ type: "copies/remove", data: {} });
+      return;
+    }
     if (act === "tab") { this._tab = v; this._render(); this._schedule(); return; }
     // Scene Groups
     const gid = b.dataset.group;
@@ -461,13 +465,14 @@ class ColorLightManagerPanel extends HTMLElement {
 
   _renderScenes(st, busy) {
     const scenes = st.scenes || [];
-    const anyCopy = scenes.some((s) => s.copy_entity_id);
+    const anyLearned = scenes.some((s) => s.learned);
+    const copies = scenes.filter((s) => s.copy_entity_id);
     const dis = busy ? "disabled" : "";
     const rows = scenes.map((s) => {
       const open = this._open.has(s.source_scene);
-      const copy = s.copy_entity_id
-        ? `<code>${esc(s.copy_entity_id)}</code>${s.recorded_at ? `<div class="muted">${s.recorded_lights} lights, ${esc(day(s.recorded_at))} ${esc(time(s.recorded_at))}</div>` : ""}`
-        : `<span class="muted">No copy yet</span>`;
+      const copy = s.learned
+        ? `<span class="ok">✓ Learned</span>${s.recorded_at ? `<div class="muted">${s.recorded_lights} lights, ${esc(day(s.recorded_at))} ${esc(time(s.recorded_at))}</div>` : ""}${s.copy_entity_id ? `<div class="muted">HA copy: <code>${esc(s.copy_entity_id)}</code></div>` : ""}`
+        : `<span class="muted">Not learned yet</span>`;
       return `<div class="srow scene">
         <div class="sinfo"><div class="stitle">${esc(s.name)}</div><div class="sdesc"><code>${esc(s.source_scene)}</code></div>
           <button class="link" data-act="lights" data-scene="${esc(s.source_scene)}">${s.lights.length} lights ${open ? "▴" : "▾"}</button>
@@ -475,25 +480,27 @@ class ColorLightManagerPanel extends HTMLElement {
           ${s.skipped?.length ? `<div class="sdesc warntxt">Didn't report last time: ${s.skipped.map(esc).join(", ")}</div>` : ""}</div>
         <div class="copy">${copy}</div>
         <div class="acts">
-          <button class="btn small" data-act="run" data-v="record" data-scene="${esc(s.source_scene)}" ${dis}>${s.copy_entity_id ? "Record again" : "Play &amp; record"}</button>
-          <button class="btn small" data-act="run" data-v="compare" data-scene="${esc(s.source_scene)}" ${dis || (s.copy_entity_id ? "" : "disabled")}
-            title="${s.copy_entity_id ? "Play the Z2M scene, then the HA copy" : "Play & record it first"}">Compare</button>
+          <button class="btn small" data-act="run" data-v="record" data-scene="${esc(s.source_scene)}" ${dis}>${s.learned ? "Learn again" : "Learn"}</button>
+          <button class="btn small" data-act="run" data-v="compare" data-scene="${esc(s.source_scene)}" ${dis || (s.learned ? "" : "disabled")}
+            title="${s.learned ? "Play the Z2M scene, then its learned values a command per light" : "Learn it first"}">Compare</button>
           <span class="pair" title="Each starts from all off. Watch the lights: which one changes more together?">
             <button class="btn small" data-act="run" data-v="play_z2m" data-scene="${esc(s.source_scene)}" ${dis}>▶ Z2M scene</button>
-            <button class="btn small" data-act="run" data-v="play_ha" data-scene="${esc(s.source_scene)}" ${dis || (s.copy_entity_id ? "" : "disabled")}>▶ HA copy</button></span>
+            <button class="btn small" data-act="run" data-v="play_ha" data-scene="${esc(s.source_scene)}" ${dis || (s.learned ? "" : "disabled")} title="Send the learned values, a command per light">▶ HA</button></span>
         </div></div>`;
     }).join("");
     return `<div class="hc">
       <div class="fold-title">Scene Inspection</div>
       <div class="fold-intro muted">Scenes your Color Light Manager cards use that Home Assistant can't read (a Zigbee2MQTT
-        scene is stored in the bulbs). <b>Play &amp; record</b> plays one and saves what the lights do to
-        <code>${esc(st.scenes_file)}</code> as "… (HA)". <b>Compare</b> plays the scene, then its copy, and logs how far apart
-        the lights started. <b>▶ Z2M scene</b> and <b>▶ HA copy</b> play one way only, so you can watch each and
-        compare. Every play turns the scene's lights off first and waits until they've gone quiet.</div>
+        scene is stored in the bulbs). <b>Learn</b> plays one and keeps what each light does, so Scene Groups can tell
+        when the lights are in it; the scene itself is still what's applied (one group command). <b>Compare</b> plays the
+        scene, then its learned values a command per light, and logs how far apart the lights started. <b>▶ Z2M scene</b>
+        and <b>▶ HA</b> play one way only, to watch. Every play turns the scene's lights off first.</div>
+      ${copies.length ? `<div class="pad0 warntxt">${copies.length} HA ${copies.length === 1 ? "copy" : "copies"} in ${esc(st.scenes_file)} from earlier builds. They aren't needed, and an HA scene ripples, so nothing should use them.
+        <button class="btn small" data-act="remove-copies" ${dis}>Remove them</button></div>` : ""}
       <div class="bar">
         <button class="btn" data-act="run" data-v="check" ${dis}>Check</button>
-        <button class="btn accent" data-act="run" data-v="record_all" ${dis || (scenes.length ? "" : "disabled")}>Play &amp; record all</button>
-        <button class="btn" data-act="run" data-v="rounds" ${dis || (anyCopy ? "" : "disabled")} title="All scenes both ways, 3 times (2–3 minutes)">Compare all, 3 rounds</button>
+        <button class="btn accent" data-act="run" data-v="record_all" ${dis || (scenes.length ? "" : "disabled")}>Learn all</button>
+        <button class="btn" data-act="run" data-v="rounds" ${dis || (anyLearned ? "" : "disabled")} title="All scenes both ways, 3 times (2–3 minutes)">Compare all, 3 rounds</button>
       </div>
       <div class="rowsbox">${rows || `<div class="pad muted">No scenes to inspect. Every scene your cards use is readable, or no card uses one.</div>`}</div>
     </div>`;
@@ -503,7 +510,7 @@ class ColorLightManagerPanel extends HTMLElement {
     const res = [...(st.results || [])].reverse();
     const rows = res.map((r) => {
       const verdict = VERDICT_KINDS.has(r.kind) && r.ok ? `<div class="verdict">
-        <button class="btn small pass ${r.verdict === "pass" ? "on" : ""}" data-act="verdict" data-entry="${r.id}" data-v="pass" title="${r.kind === "compare" ? "The HA copy started as together as the Z2M scene" : "The scene looked as usual"}">✓ Pass</button>
+        <button class="btn small pass ${r.verdict === "pass" ? "on" : ""}" data-act="verdict" data-entry="${r.id}" data-v="pass" title="${r.kind === "compare" ? "The HA one started as together as the Z2M scene" : "The scene looked as usual"}">✓ Pass</button>
         <button class="btn small fail ${r.verdict === "fail" ? "on" : ""}" data-act="verdict" data-entry="${r.id}" data-v="fail">✗ Fail</button></div>` : "";
       return `<div class="res ${r.ok ? "" : "bad"} ${r.kind}">
         <div class="when">${esc(time(r.at))}<div class="muted">${esc(day(r.at))}</div></div>
@@ -515,8 +522,8 @@ class ColorLightManagerPanel extends HTMLElement {
       <div class="fold-title">Results <span class="grow"></span>
         <button class="btn small" data-act="copy" ${res.length ? "" : "disabled"}>Copy report</button>
         <button class="btn small" data-act="clear" ${res.length ? "" : "disabled"}>Clear</button></div>
-      <div class="fold-intro muted">Newest first. For Play &amp; record, <b>Pass</b> = the scene looked as usual; for Compare,
-        <b>Pass</b> = the HA copy started as together as the Z2M scene. Times are when HA heard from each light.</div>
+      <div class="fold-intro muted">Newest first. For Learn, <b>Pass</b> = the scene looked as usual; for Compare,
+        <b>Pass</b> = the HA one started as together as the Z2M scene. Times are when HA heard from each light.</div>
       ${rows || `<div class="pad muted">Nothing yet. Start with Check.</div>`}
     </div>`;
   }

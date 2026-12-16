@@ -10,6 +10,7 @@ exactly when the bulb changed. For a Zigbee light that's Z2M's report, usually t
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 import time
@@ -196,8 +197,9 @@ async def async_play_and_watch(
     settle: float,
     timeout: float,
     transition: float | None = None,
+    apply: Callable[[], Awaitable[Any]] | None = None,
 ) -> PlayResult:
-    """Call scene.turn_on and watch the lights until they go quiet."""
+    """Call scene.turn_on (or `apply`) and watch the lights until they go quiet."""
     watch = {e: LightWatch() for e in lights}
     last = [time.monotonic()]
 
@@ -240,7 +242,10 @@ async def async_play_and_watch(
         called_at = dt_util.utcnow()
         start = time.monotonic()
         last[0] = start
-        await hass.services.async_call("scene", "turn_on", data, blocking=True)
+        if apply is not None:
+            await apply()
+        else:
+            await hass.services.async_call("scene", "turn_on", data, blocking=True)
         call_ms = (time.monotonic() - start) * 1000
         timed_out = await _wait_quiet(hass, last, start, settle, timeout)
         settled_ms = (time.monotonic() - start) * 1000

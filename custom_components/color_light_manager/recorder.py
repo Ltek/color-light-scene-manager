@@ -21,6 +21,7 @@ from .const import (
     CONF_SCENES_FILE,
     CONF_SETTLE,
     CONF_TIMEOUT,
+    CONF_WRITE_COPIES,
     DEFAULT_EXCLUDE,
     DEFAULT_SCENES_FILE,
     DEFAULT_SETTLE,
@@ -35,7 +36,8 @@ from .const import (
     STORAGE_VERSION,
 )
 from .play import PlayResult, async_play_and_watch, async_reset_off, async_wait_quiet, capture_light
-from .scenes_file import async_upsert_scene
+from .apply import async_apply_targets
+from .scenes_file import async_remove_scenes, async_upsert_scene
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -104,8 +106,7 @@ class SceneCopies:
 
     def copy_entity_id(self, scene: str) -> str | None:
         """The HA copy of a scene, when it exists."""
-        rec = self.recordings.get(scene)
-        cid = rec["config_id"] if rec else copy_id(scene)
+        cid = copy_id(scene)  # also finds a copy written by an earlier build
         for state in self.hass.states.async_all("scene"):
             if state.attributes.get("id") == cid:
                 return state.entity_id
@@ -140,14 +141,34 @@ class SceneCopies:
                 self.busy = None
                 async_dispatcher_send(self.hass, SIGNAL_CANDIDATES)
 
-    async def _play(self, scene: str, lights: list[str], reset: bool, transition: float | None) -> PlayResult:
-        if self.hass.states.get(scene) is None:
+    async def _play(self, scene: str, lights: list[str], reset: bool, transition: float | None,
+                    targets: dict[str, Any] | None = None) -> PlayResult:
+        """Play a scene (or, with `targets`, send its learned values a command per light) and watch."""
+        if targets is None and self.hass.states.get(scene) is None:
             raise HomeAssistantError(f"{scene} doesn't exist")
         if reset:
             await async_reset_off(self.hass, lights, RESET_WAIT, self.timeout)
+        apply = None
+        if targets is not None:
+            async def apply():
+                await async_apply_targets(self.hass, targets, transition=transition)
         return await async_play_and_watch(
-            self.hass, scene, lights, settle=self.settle, timeout=self.timeout, transition=transition
+            self.hass, scene, lights, settle=self.settle, timeout=self.timeout, transition=transition, apply=apply
         )
+
+    def learned(self, scene: str) -> bool:
+        return bool((self.recordings.get(scene) or {}).get("targets"))
+
+    async def async_remove_copies(self) -> list[str]:
+        """Take every HA copy this integration wrote out of scenes.yaml (the learned values are kept)."""
+        removed = await async_remove_scenes(self.hass, self.scenes_path, RECORDED_ID_PREFIX)
+        if removed:
+            await self.hass.services.async_call("scene", "reload", {}, blocking=True)
+        for rec in self.recordings.values():
+            if rec.get("config_id") in removed:
+                rec["config_id"] = None
+        await self._async_save()
+        return removed
 
     # ---- Play & record
     async def async_play_and_record(
@@ -187,8 +208,14 @@ class SceneCopies:
             )
         config_id = copy_id(scene)
         entry = {"id": config_id, "name": name or copy_name(self.hass, scene), "entities": entities}
-        replaced = await async_upsert_scene(self.hass, self.scenes_path, entry)
-        await self.hass.services.async_call("scene", "reload", {}, blocking=True)
+        replaced = False
+        if self.options.get(CONF_WRITE_COPIES, False):
+            # Optional: an HA scene with the same values. Not needed for matching (the values are kept here), and
+            # an HA scene ripples (a command per light), so it's off by default.
+            replaced = await async_upsert_scene(self.hass, self.scenes_path, entry)
+            await self.hass.services.async_call("scene", "reload", {}, blocking=True)
+        else:
+            config_id = None
         summary = result.summary()
         rec = {
             "source": scene,
@@ -211,7 +238,7 @@ class SceneCopies:
         self.hass.bus.async_fire(
             EVENT_RECORDED, {"source": scene, "copy": copy, "lights": len(entities), "replaced": replaced}
         )
-        _LOGGER.info("Recorded %s into %s (%d lights)", scene, copy or config_id, len(entities))
+        _LOGGER.info("Learned %s (%d lights)%s", scene, len(entities), f", HA copy {copy}" if copy else "")
         return out
 
     async def _second_pass(self, scene: str, quiet: list[str]) -> list[str]:
@@ -253,19 +280,18 @@ class SceneCopies:
         transition: float | None = None,
     ) -> dict[str, Any]:
         source = scene
+        targets = None
         if copy:
-            target = self.copy_entity_id(scene)
-            if target is None:
-                raise HomeAssistantError(f"{scene} has no Home Assistant copy yet: Play & record it first")
-        else:
-            target = scene
+            if not self.learned(scene):
+                raise HomeAssistantError(f"{scene} hasn't been learned yet: press Learn first")
+            targets = self.recordings[scene]["targets"]
         if lights:
             watch = expand_lights(self.hass, lights, self.exclude)
         elif source in self.recordings:
             watch = list(self.recordings[source]["lights"])
         else:
             watch = self._lights_for(source, None)
-        result = await self._run(f"measuring {target}", lambda: self._play(target, watch, reset, transition))
+        result = await self._run(f"measuring {scene}", lambda: self._play(scene, watch, reset, transition, targets))
         return {**result.summary(), "source": source, "copy": copy}
 
     def candidate_info(self, scene: str) -> dict[str, Any]:
@@ -276,6 +302,7 @@ class SceneCopies:
             "lights": cand.lights if cand else [],
             "dashboards": cand.dashboards if cand else [],
             "copy_entity_id": self.copy_entity_id(scene),
+            "learned": self.learned(scene),
             "recorded_at": rec.get("recorded_at"),
             "recorded_lights": len(rec.get("lights") or []),
             "skipped": rec.get("skipped") or [],

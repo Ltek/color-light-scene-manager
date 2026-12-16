@@ -6,7 +6,7 @@ from typing import Final
 
 DOMAIN: Final = "color_light_manager"
 NAME: Final = "Color Light & Scene Manager (Ltek)"
-VERSION: Final = "2026.12.16.10"
+VERSION: Final = "2026.12.16.11"
 
 # The card whose dashboards are scanned for scenes to copy.
 CARD_TYPE: Final = "custom:color-light-manager-card"
@@ -17,6 +17,7 @@ CONF_EXCLUDE: Final = "exclude"
 CONF_SETTLE: Final = "settle_seconds"
 CONF_TIMEOUT: Final = "timeout_seconds"
 CONF_Z2M_BASE: Final = "z2m_base_topic"
+CONF_WRITE_COPIES: Final = "write_copies"
 
 DEFAULT_SCENES_FILE: Final = "scenes.yaml"
 # Never part of a light list (user's rules): dimmer / relay slaves, Tapo, garage door, router,

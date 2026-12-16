@@ -25,7 +25,7 @@ NOTIFY_ID = f"{DOMAIN}_recorded"
 def _device(entry: ConfigEntry) -> DeviceInfo:
     return DeviceInfo(
         identifiers={(DOMAIN, f"{entry.entry_id}_scene_copies")},
-        name="Scene copies",
+        name="Learned scenes",
         manufacturer="Ltek",
         model=NAME,
         sw_version=VERSION,
@@ -37,9 +37,8 @@ def _text(result: dict[str, Any]) -> str:
     if "error" in result:
         return f"**{result['source']}**: {result['error']}"
     lines = [
-        f"**{result['name']}** → `{result.get('copy_entity_id') or result['config_id']}`"
-        f" (from `{result['source']}`)",
-        f"{len(result['lights'])} lights recorded; the first to the last started {result['spread_ms']} ms apart.",
+        f"**{result['name'].removesuffix(' (HA)')}** learned (`{result['source']}`)",
+        f"{len(result['lights'])} lights.",
     ]
     if result.get("skipped"):
         lines.append("Not recorded, they didn't report: " + ", ".join(f"`{e}`" for e in result["skipped"]))
@@ -82,7 +81,7 @@ class _Base(ButtonEntity):
         persistent_notification.async_create(
             self.hass,
             "\n\n".join(_text(r) for r in results) or "Nothing to record.",
-            title="Scene copies",
+            title="Learned scenes",
             notification_id=NOTIFY_ID,
         )
 
@@ -94,7 +93,7 @@ class RecordButton(_Base):
         super().__init__(entry, copies)
         self.scene = scene
         self._attr_unique_id = f"{entry.entry_id}_record_{scene}"
-        self._attr_name = f"Play & record {copies.candidates[scene].name}"
+        self._attr_name = f"Learn {copies.candidates[scene].name}"
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -117,7 +116,7 @@ class RecordButton(_Base):
 
 class RecordAllButton(_Base):
     _attr_icon = "mdi:record-circle-outline"
-    _attr_name = "Play & record all"
+    _attr_name = "Learn all"
 
     def __init__(self, entry: ConfigEntry, copies: SceneCopies) -> None:
         super().__init__(entry, copies)

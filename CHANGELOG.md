@@ -1,5 +1,14 @@
 # Changelog
 
+## v2026.12.16.11
+
+- **Play & record is now Learn.** It keeps what each light does in the integration (for Scene Groups' matching) and
+  no longer writes an HA copy to `scenes.yaml`: the copy isn't needed, and an HA scene changes its lights one by
+  one, which the theater test showed clearly against the Zigbee2MQTT scene. Settings can still turn the copies on.
+  Copies written by earlier builds can be removed from the Migration tab (the learned values are kept).
+- **▶ HA** (was ▶ HA copy) and Compare send the learned values a command per light, all at once.
+- Action `color_light_manager.learn` (`play_and_record` still works).
+
 ## v2026.12.16.10
 
 - **Zigbee2MQTT over MQTT.** The integration reads Zigbee2MQTT's groups (`zigbee2mqtt/bridge/groups`: members and

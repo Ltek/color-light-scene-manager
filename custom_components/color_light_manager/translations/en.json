@@ -16,24 +16,26 @@
         "title": "Settings",
         "data": {
           "scenes_file": "Scenes file",
-          "exclude": "Never record these lights",
+          "exclude": "Never learn these lights",
           "settle_seconds": "Settled after this long with no light reporting",
           "timeout_seconds": "Give up after",
-          "z2m_base_topic": "Zigbee2MQTT base topic"
+          "z2m_base_topic": "Zigbee2MQTT base topic",
+          "write_copies": "Also save an HA scene for each learned scene"
         },
         "data_description": {
           "scenes_file": "In the config folder. The copies are written here, as the scene editor does (a backup is kept once, beside it).",
           "exclude": "One pattern per line, * matches anything. Groups are opened up first, then these are left out.",
           "settle_seconds": "Raise it for scenes with long fades.",
           "timeout_seconds": "The most time one Play & record or measurement waits.",
-          "z2m_base_topic": "Zigbee2MQTT's MQTT base topic (zigbee2mqtt unless you changed it). Used to read its groups and send one group command for Off and scenes."
+          "z2m_base_topic": "Zigbee2MQTT's MQTT base topic (zigbee2mqtt unless you changed it). Used to read its groups and send one group command for Off and scenes.",
+          "write_copies": "Writes \"… (HA)\" scenes to the scenes file. Not needed: the learned values are kept by the integration, and an HA scene changes its lights one by one."
         }
       }
     }
   },
   "services": {
     "play_and_record": {
-      "name": "Play & record",
+      "name": "Play & record (old name of Learn)",
       "description": "Plays a scene, waits until the lights settle, and saves what they did as a scene in scenes.yaml (the HA copy).",
       "fields": {
         "scene": {
@@ -67,8 +69,8 @@
           "description": "The scene to play."
         },
         "copy": {
-          "name": "Its HA copy",
-          "description": "Play the scene's Home Assistant copy instead of the scene itself."
+          "name": "Its learned values",
+          "description": "Send the scene's learned values a command per light, instead of playing the scene."
         },
         "lights": {
           "name": "Lights",
@@ -157,6 +159,32 @@
         "group": {
           "name": "Scene Group",
           "description": "Empty: every group."
+        }
+      }
+    },
+    "learn": {
+      "name": "Learn a scene",
+      "description": "Plays a scene, waits until the lights settle, and keeps what each light did, so Scene Groups can tell when the lights are in it.",
+      "fields": {
+        "scene": {
+          "name": "Scene",
+          "description": "The scene to copy."
+        },
+        "lights": {
+          "name": "Lights",
+          "description": "The lights to record (groups are opened up). Empty: the lights of the card that uses the scene."
+        },
+        "reset": {
+          "name": "Turn the lights off first",
+          "description": "So every light in the scene reports. On by default."
+        },
+        "name": {
+          "name": "Name",
+          "description": "The copy's name. Empty: the scene's name + (HA)."
+        },
+        "include_unreported": {
+          "name": "Also record lights that didn't report",
+          "description": "Off by default: a light that didn't report probably isn't in the scene."
         }
       }
     }

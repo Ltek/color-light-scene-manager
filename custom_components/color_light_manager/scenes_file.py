@@ -46,6 +46,23 @@ def _upsert(path: str, entry: dict[str, Any]) -> bool:
     return replaced
 
 
+def _remove_prefixed(path: str, prefix: str) -> list[str]:
+    data = _read(path)
+    keep = [e for e in data if not (isinstance(e, dict) and str(e.get("id", "")).startswith(prefix))]
+    removed = [str(e["id"]) for e in data if e not in keep]
+    if removed:
+        backup = f"{path}.bak-color-light-manager"
+        if not os.path.isfile(backup):
+            shutil.copy2(path, backup)
+        write_utf8_file_atomic(path, dump(keep))
+    return removed
+
+
+async def async_remove_scenes(hass: HomeAssistant, path: str, prefix: str) -> list[str]:
+    async with _LOCK:
+        return await hass.async_add_executor_job(_remove_prefixed, path, prefix)
+
+
 async def async_read_scenes(hass: HomeAssistant, path: str) -> list[dict[str, Any]]:
     async with _LOCK:
         return await hass.async_add_executor_job(_read, path)

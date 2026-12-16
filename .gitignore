@@ -9,3 +9,4 @@ __pycache__/
 *.pyc
 .pytest_cache/
 custom_components/color_light_manager/brand/*.webp
+prototypes/

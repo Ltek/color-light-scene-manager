@@ -208,3 +208,44 @@ async def test_page_state_delete_and_reload(theater, group, ws):
     assert (await ws("groups/delete", group="theater"))["success"]
     await settle(hass, 0.1)
     assert hass.states.get(SELECT) is None
+
+
+async def test_kept_while_lights_keep_reporting(theater, group):
+    """A Zigbee2MQTT recall is reported light by light over seconds: the group waits for quiet, no flicker."""
+    hass = theater.hass
+    seen = []
+    hass.bus.async_listen("color_light_manager_scene_changed", lambda e: seen.append(e.data["to"]))
+    from unittest.mock import AsyncMock
+
+    group.manager.source.async_apply = AsyncMock()  # the bulbs' reports come in below, one at a time
+    await hass.services.async_call(DOMAIN, "apply", {"group": "theater", "scene": "Dinner"}, blocking=True)
+    # lights arrive one at a time, 0.15 s apart (longer in total than the 0.2 s quiet time)
+    await hass.services.async_call("light", "turn_off", {"entity_id": "light.lamp"}, blocking=True)
+    for eid, vals in DINNER.items():
+        await asyncio.sleep(0.15)
+        theater.lights[eid].apply(vals)
+        assert hass.states.get(SELECT).attributes["status"] == "applying"
+    await settle(hass, 0.5)
+    assert hass.states.get(SELECT).state == "Dinner"
+    assert "None" not in seen, seen
+
+
+async def test_import_export(theater, group, ws):
+    hass = theater.hass
+    st = (await ws("state"))["result"]
+    exported = {k: v for k, v in st["groups"][0].items() if k in ("id", "name", "members", "scenes", "tolerances")}
+    # Keep: the existing one is left alone; a new one is added; missing entities are reported
+    new = {"name": "Hall", "members": ["light.tray_1", "light.nowhere"], "scenes": ["scene.gone"]}
+    msg = await ws("groups/import", groups=[{**exported, "name": "Changed"}, new], replace=False)
+    assert msg["success"], msg
+    r = msg["result"]["imported"]
+    assert r["skipped"] == ["theater"] and r["added"] == ["hall"]
+    assert r["missing"] == ["light.nowhere", "scene.gone"]
+    assert hass.data[DATA_GROUPS].groups["theater"].group["name"] == "Theater"
+    # Replace
+    msg = await ws("groups/import", groups=[{**exported, "name": "Changed"}], replace=True)
+    assert msg["result"]["imported"]["replaced"] == ["theater"]
+    assert hass.data[DATA_GROUPS].groups["theater"].group["name"] == "Changed"
+    # A bad one in the batch: nothing is saved
+    msg = await ws("groups/import", groups=[{"name": "Fine"}, {"name": ""}])
+    assert not msg["success"] and "fine" not in hass.data[DATA_GROUPS].groups

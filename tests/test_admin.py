@@ -131,3 +131,15 @@ async def test_results_survive_reload(theater, ws):
     await hass.async_block_till_done()
     res = (await ws("state"))["result"]["results"]
     assert res and res[0]["kind"] == "check"
+
+
+async def test_play_one_way(theater, ws):
+    hass = theater.hass
+    assert (await ws("run", action="record", scene=DINNER))["success"]
+    await _done(hass)
+    for action in ("play_z2m", "play_ha"):
+        assert (await ws("run", action=action, scene=DINNER))["success"]
+        await _done(hass)
+    plays = [r for r in (await ws("state"))["result"]["results"] if r["kind"] == "play"]
+    assert [p["data"]["copy"] for p in plays] == [False, True]
+    assert "Z2M scene" in plays[0]["title"] and "HA copy" in plays[1]["title"]

@@ -88,7 +88,7 @@ def ws_state(hass: HomeAssistant, connection: websocket_api.ActiveConnection, ms
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/run",
-        vol.Required("action"): vol.In(["check", "record", "record_all", "compare", "rounds", "cancel"]),
+        vol.Required("action"): vol.In(["check", "record", "record_all", "compare", "rounds", "play_z2m", "play_ha", "cancel"]),
         vol.Optional("scene"): str,
         vol.Optional("rounds", default=3): vol.All(int, vol.Range(min=1, max=10)),
     }
@@ -145,6 +145,39 @@ async def ws_group_save(hass: HomeAssistant, connection: websocket_api.ActiveCon
     connection.send_result(msg["id"], {**state(hass), "saved": g.id})
 
 
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/groups/import", vol.Required("groups"): [dict],
+     vol.Optional("replace", default=False): bool}
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_group_import(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Add exported groups. A group whose id exists is replaced only with `replace`; else it's kept as it is."""
+    m = _groups(hass)
+    added, replaced, skipped, missing = [], [], [], set()
+    try:
+        from .groups import normalize_group  # noqa: PLC0415
+
+        for raw in msg["groups"]:
+            normalize_group(raw)  # validates every one before anything is saved
+        for raw in msg["groups"]:
+            gid = raw.get("id")
+            if gid and gid in m.groups and not msg["replace"]:
+                skipped.append(gid)
+                continue
+            exists = bool(gid and gid in m.groups)
+            g = await m.async_save_group(raw)
+            (replaced if exists else added).append(g.id)
+            for e in [*g.group["members"], *(s["scene"] for s in g.group["scenes"])]:
+                if hass.states.get(e) is None:
+                    missing.add(e)
+    except HomeAssistantError as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    connection.send_result(msg["id"], {**state(hass), "imported": {
+        "added": added, "replaced": replaced, "skipped": skipped, "missing": sorted(missing)}})
+
+
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/groups/delete", vol.Required("group"): str})
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -186,7 +219,7 @@ async def async_setup_admin(hass: HomeAssistant, jobs: Jobs, groups: SceneGroupM
     data["jobs"] = jobs
     data["groups"] = groups
     if not data.get("commands"):
-        for command in (ws_state, ws_run, ws_verdict, ws_clear, ws_group_save, ws_group_delete, ws_group_act):
+        for command in (ws_state, ws_run, ws_verdict, ws_clear, ws_group_save, ws_group_import, ws_group_delete, ws_group_act):
             websocket_api.async_register_command(hass, command)
         data["commands"] = True
     if not data.get("static"):

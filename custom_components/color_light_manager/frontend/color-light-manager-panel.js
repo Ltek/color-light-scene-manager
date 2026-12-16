@@ -3,7 +3,7 @@
 // them into scenes.yaml, compare each with its copy, and keep the results. Scene Groups: a set of lights and the
 // scenes that replace each other on them; the page edits them and shows which scene each is in, and why. Plain JS,
 // no build step.
-// Version: v2026.12.16.6
+// Version: v2026.12.16.7
 
 const DOMAIN = "color_light_manager";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -12,6 +12,13 @@ const STATUS = { off: "Off", none: "No scene", scene: "In a scene", applying: "S
 const POLICY = { tolerant: "Past the tolerances (default)", strict: "Any change", sticky: "Only when a light turns on or off" };
 const OFF_SHARED = { if_unused: "Leave them on while another group is in a scene (default)", always: "Turn them off anyway", never: "Never turn them off" };
 const clone = (v) => JSON.parse(JSON.stringify(v ?? null));
+/** An action icon (design guide §2): neutral idle, brighter on hover, red on hover for delete. */
+const ICON_BTN = (act, icon, title, group = "", cls = "", extra = "") =>
+  `<button class="iconbtn ${cls}" data-act="${act}" ${group ? `data-group="${esc(group)}"` : ""} title="${esc(title)}" aria-label="${esc(title)}" ${extra}><ha-icon icon="${icon}"></ha-icon></button>`;
+const GROUP_KEYS = ["id", "name", "area_id", "members", "scenes", "off_scene", "off_shared", "policy", "tolerances", "grace", "transition", "priority"];
+const EXPORT_TYPE = "color_light_manager.scene_groups";
+const groupConfig = (g) => Object.fromEntries(GROUP_KEYS.filter((k) => g[k] !== undefined && g[k] !== null).map((k) => [k, clone(g[k])]));
+const blankGroup = () => ({ name: "", area_id: null, members: [], scenes: [], off_scene: null, off_shared: "if_unused", policy: "tolerant", tolerances: { brightness_pct: 3, xy: 0.02, kelvin: 150 }, grace: 2, transition: null });
 const VERDICT_KINDS = new Set(["record", "compare"]);
 const time = (iso) => { try { return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }); } catch (_) { return ""; } };
 const day = (iso) => { try { return new Date(iso).toLocaleDateString(); } catch (_) { return ""; } };
@@ -101,8 +108,11 @@ class ColorLightManagerPanel extends HTMLElement {
     if (act === "tab") { this._tab = v; this._render(); this._schedule(); return; }
     // Scene Groups
     const gid = b.dataset.group;
-    if (act === "g-new") { this._draft = { name: "", area_id: null, members: [], scenes: [], off_scene: null, off_shared: "if_unused", policy: "tolerant", tolerances: { brightness_pct: 3, xy: 0.02, kelvin: 150 }, grace: 4, transition: null }; this._render(); return; }
-    if (act === "g-edit") { const g = (this._state.groups || []).find((x) => x.id === gid); this._draft = clone({ id: g.id, name: g.name, area_id: g.area_id, members: g.members, scenes: g.scenes, off_scene: g.off_scene, off_shared: g.off_shared, policy: g.policy, tolerances: g.tolerances, grace: g.grace, transition: g.transition }); this._render(); return; }
+    if (act === "g-new") { this._draft = blankGroup(); this._draftBase = null; this._render(); return; }
+    if (act === "g-edit") { const g = (this._state.groups || []).find((x) => x.id === gid); this._draft = groupConfig(g); this._draftBase = JSON.stringify(this._draft); this._render(); return; }
+    if (act === "g-export") { const g = (this._state.groups || []).find((x) => x.id === gid); this._exportGroups([g], `Scene Group "${g.name}"`); return; }
+    if (act === "g-export-all") { this._exportGroups(this._state.groups || [], "every Scene Group"); return; }
+    if (act === "g-import") { this._importGroups(); return; }
     if (act === "g-delete") { if (confirm(`Delete the Scene Group "${b.dataset.name}"? Its select entity goes too; the scenes and lights are kept.`)) this._send({ type: "groups/delete", data: { group: gid } }); return; }
     if (act === "g-apply") { this._send({ type: "groups/act", data: { group: gid, action: "apply", scene: scene } }); return; }
     if (act === "g-off") { this._send({ type: "groups/act", data: { group: gid, action: "off" } }); return; }
@@ -110,7 +120,7 @@ class ColorLightManagerPanel extends HTMLElement {
     const d = this._draft;
     if (!d) return;
     const i = Number(b.dataset.i);
-    if (act === "d-cancel") { this._draft = null; this._render(); return; }
+    if (act === "d-cancel") { if (this._dirty() && this._draftBase !== null && !confirm("Discard your changes to this Scene Group?")) return; this._draft = null; this._render(); return; }
     if (act === "d-save") { this._saveDraft(); return; }
     if (act === "d-rm-member") { d.members.splice(i, 1); this._render(); return; }
     if (act === "d-rm-scene") { d.scenes.splice(i, 1); this._render(); return; }
@@ -140,13 +150,89 @@ class ColorLightManagerPanel extends HTMLElement {
     const d = this._draft, t = e.target;
     const num = (x) => (x === "" ? null : Number(x));
     if (f === "name") d.name = t.value;
-    else if (f === "grace") d.grace = num(t.value) ?? 4;
+    else if (f === "grace") d.grace = num(t.value) ?? 2;
     else if (f === "transition") d.transition = num(t.value);
     else if (f.startsWith("tol.")) d.tolerances[f.slice(4)] = num(t.value);
     else if (f.startsWith("sname.")) d.scenes[Number(f.slice(6))].name = t.value;
+    this._syncSave();
+  }
+
+  /** The editor has changes to save (a new group always does). */
+  _dirty() { return !this._draftBase || JSON.stringify(this._draft) !== this._draftBase; }
+  _saveBtn() {
+    const dirty = this._dirty();
+    return `<button class="btn save ${dirty ? "accent" : "saved"}" data-act="d-save" ${dirty ? "" : "disabled"}><ha-icon icon="${dirty ? "mdi:content-save" : "mdi:check"}"></ha-icon>${dirty ? "Save" : "Saved"}</button>`;
+  }
+  /** Typing doesn't redraw the editor (the cursor would jump), so the Save button is swapped on its own. */
+  _syncSave() { const b = this._root?.querySelector('[data-act="d-save"]'); if (b) b.outerHTML = this._saveBtn(); }
+
+  // ---- Import / Export (design guide §2: a native dialog with a visible textarea; the clipboard can be blocked)
+  _dialog(title, text, { importing = false, note = "" } = {}) {
+    return new Promise((resolve) => {
+      const dlg = document.createElement("dialog");
+      dlg.className = "jdlg";
+      dlg.innerHTML = `<div class="jhead"><b>${esc(title)}</b><button class="iconbtn" data-x title="Close" aria-label="Close">✕</button></div>
+        ${note ? `<div class="muted jnote">${esc(note)}</div>` : ""}
+        <textarea spellcheck="false" ${importing ? 'placeholder="Paste the exported Scene Groups here"' : "readonly"}>${esc(text)}</textarea>
+        <div class="jbar"><span class="muted jmsg"></span><span class="grow"></span>
+          ${importing ? `<button class="btn" data-paste>Paste from clipboard</button><button class="btn accent" data-ok>Import</button>` : `<button class="btn accent" data-copy>Copy to clipboard</button>`}</div>`;
+      this._root.appendChild(dlg);
+      const ta = dlg.querySelector("textarea"), msg = dlg.querySelector(".jmsg");
+      const done = (v) => { dlg.close(); dlg.remove(); resolve(v); };
+      dlg.addEventListener("cancel", (e) => { e.preventDefault(); done(null); });
+      dlg.addEventListener("click", async (e) => {
+        if (e.target === dlg || e.target.closest("[data-x]")) return done(null);
+        if (e.target.closest("[data-ok]")) return done(ta.value);
+        if (e.target.closest("[data-copy]")) {
+          ta.focus(); ta.select();
+          let ok = false;
+          try { ok = document.execCommand("copy"); } catch (_) {}
+          if (!ok) { try { await navigator.clipboard.writeText(ta.value); ok = true; } catch (_) {} }
+          msg.textContent = ok ? "Copied ✓" : "Press Ctrl/Cmd+C to copy";
+        }
+        if (e.target.closest("[data-paste]")) {
+          try { ta.value = await navigator.clipboard.readText(); } catch (_) { msg.textContent = "Paste with Ctrl/Cmd+V"; ta.focus(); }
+        }
+      });
+      dlg.showModal();
+      if (!importing) { ta.focus(); ta.select(); } else ta.focus();
+    });
+  }
+
+  _exportGroups(groups, what) {
+    const text = JSON.stringify({ type: EXPORT_TYPE, version: 1, exported: new Date().toISOString().slice(0, 10), groups: groups.map(groupConfig) }, null, 2);
+    this._dialog(`Export ${what}`, text, { note: "Copy this and use Import on another Home Assistant (or later on this one). Scenes and lights are referenced by entity id." });
+  }
+
+  async _importGroups() {
+    const text = await this._dialog("Import Scene Groups", "", { importing: true, note: "Paste one group or several, as exported." });
+    if (text == null || !text.trim()) return;
+    let groups;
+    try {
+      const data = JSON.parse(text);
+      groups = Array.isArray(data) ? data : data.type === EXPORT_TYPE ? data.groups : data.name ? [data] : null;
+      if (!Array.isArray(groups) || !groups.length) throw new Error("no Scene Groups in it");
+    } catch (err) { this._msg = { err: true, text: `Not imported: ${err.message || err}` }; this._render(); return; }
+    const have = new Set((this._state.groups || []).map((g) => g.id));
+    const clash = groups.filter((g) => g.id && have.has(g.id));
+    let replace = false;
+    if (clash.length) replace = confirm(`${clash.map((g) => g.name || g.id).join(", ")} already ${clash.length === 1 ? "exists" : "exist"}.\n\nOK: replace ${clash.length === 1 ? "it" : "them"}. Cancel: keep yours and import only the others.`);
+    try {
+      const res = await this._hass.callWS({ type: `${DOMAIN}/groups/import`, groups, replace });
+      this._state = res;
+      const r = res.imported;
+      this._msg = { text: `Imported: ${r.added.length} added, ${r.replaced.length} replaced${r.skipped.length ? `, ${r.skipped.length} kept as they were` : ""}.`
+        + (r.missing.length ? ` Not found here: ${r.missing.join(", ")}.` : "") };
+    } catch (err) { this._msg = { err: true, text: `Not imported: ${err.message || err}` }; }
+    this._render();
   }
 
   _onChange(e) {
+    this._onChangeNow(e);
+    this._syncSave();
+  }
+
+  _onChangeNow(e) {
     const t = e.target, f = t.dataset?.f;
     if (!this._draft || !f) return;
     const d = this._draft;
@@ -168,8 +254,10 @@ class ColorLightManagerPanel extends HTMLElement {
     try {
       const st = await this._hass.callWS({ type: `${DOMAIN}/groups/save`, group: this._draft });
       this._state = st;
-      this._draft = null;
-      this._msg = { text: "Saved." };
+      const saved = (st.groups || []).find((g) => g.id === st.saved);
+      this._draft = saved ? groupConfig(saved) : null;   // stay in the editor: Save turns into a green "Saved"
+      this._draftBase = this._draft ? JSON.stringify(this._draft) : null;
+      this._msg = null;
     } catch (err) {
       this._msg = { err: true, text: err?.message || String(err) };
     }
@@ -279,7 +367,7 @@ class ColorLightManagerPanel extends HTMLElement {
       const open = this._why.has(g.id);
       const scenes = g.scenes.map((s) => {
         const on = g.scene === s.scene && (g.status === "scene" || g.status === "applying");
-        return `<button class="btn small ${on ? "accent" : ""}" data-act="g-apply" data-group="${esc(g.id)}" data-scene="${esc(s.scene)}">${esc(g.scene_names[s.scene] || s.scene)}</button>`;
+        return `<button class="schip ${on ? "on" : ""}" data-act="g-apply" data-group="${esc(g.id)}" data-scene="${esc(s.scene)}" title="Start this scene"><ha-icon icon="mdi:palette-outline"></ha-icon>${esc(g.scene_names[s.scene] || s.scene)}</button>`;
       }).join("");
       const why = open ? `<div class="why">${g.scenes.map((s) => {
         const r = g.results[s.scene] || {};
@@ -290,21 +378,28 @@ class ColorLightManagerPanel extends HTMLElement {
       }).join("")}</div>` : "";
       const chip = g.status === "scene" || g.status === "applying" ? esc(g.option) : g.status === "off" ? "Off" : "None";
       return `<div class="hc group">
-        <div class="ghead"><div><div class="gname">${esc(g.name)}</div>
+        <div class="ghead"><ha-icon class="lead-icon" icon="mdi:lightbulb-group-outline"></ha-icon>
+          <div class="gtext"><div class="gname">${esc(g.name)}</div>
           <div class="muted">${g.entity_id ? `<code>${esc(g.entity_id)}</code> · ` : ""}${g.lights_on} of ${g.lights.length} lights on${g.source ? ` · by ${esc(g.source)}` : ""}</div></div>
-          <span class="chip ${esc(g.status)}" title="${esc(STATUS[g.status] || g.status)}">${chip}</span></div>
+          <span class="chip ${esc(g.status)}" title="${esc(STATUS[g.status] || g.status)}">${chip}</span>
+          <span class="acticons">
+            ${ICON_BTN("g-why", "mdi:help-circle-outline", open ? "Hide why" : "Why: which lights match each scene", g.id, open ? "on" : "")}
+            ${ICON_BTN("g-export", "mdi:export-variant", "Export this group", g.id)}
+            ${ICON_BTN("g-edit", "mdi:pencil", "Edit", g.id)}
+            ${ICON_BTN("g-delete", "mdi:trash-can-outline", "Delete", g.id, "danger", `data-name="${esc(g.name)}"`)}
+          </span></div>
         ${g.status === "none" && g.diverged_from ? `<div class="pad0 warntxt">Left ${esc(g.scene_names[g.diverged_from] || g.diverged_from)}: ${esc((g.results[g.diverged_from]?.reasons || [])[0] || "a light changed")}</div>` : ""}
-        <div class="bar">${scenes}<button class="btn small" data-act="g-off" data-group="${esc(g.id)}">Off</button></div>
-        <div class="bar"><button class="link" data-act="g-why" data-group="${esc(g.id)}">Why ${open ? "▴" : "▾"}</button><span class="grow"></span>
-          <button class="btn small" data-act="g-edit" data-group="${esc(g.id)}">Edit</button>
-          <button class="btn small" data-act="g-delete" data-group="${esc(g.id)}" data-name="${esc(g.name)}">Delete</button></div>
+        <div class="bar">${scenes}<button class="schip off ${g.status === "off" ? "on" : ""}" data-act="g-off" data-group="${esc(g.id)}" title="Turn the group's lights off"><ha-icon icon="mdi:lightbulb-off-outline"></ha-icon>Off</button></div>
         ${why}</div>`;
     }).join("");
     return `<div class="intro muted">A Scene Group is a set of lights and the scenes that replace each other on them. Its select
       entity says which scene the group is in, worked out from what the lights are doing, so a scene started anywhere (an
       automation, voice, a wall button) counts, and a light changed by hand takes the group out of its scene once it's past
       the tolerances.</div>
-      <div class="bar0"><button class="btn accent" data-act="g-new">New Scene Group</button></div>
+      <div class="listhead"><button class="addbtn" data-act="g-new"><ha-icon icon="mdi:plus"></ha-icon>Scene Group</button>
+        <span class="grow"></span>
+        ${ICON_BTN("g-import", "mdi:import", "Import Scene Groups")}
+        ${ICON_BTN("g-export-all", "mdi:export-variant", "Export every Scene Group", "", groups.length ? "" : "", groups.length ? "" : "disabled")}</div>
       ${cards || `<div class="hc"><div class="pad muted">No Scene Groups yet.</div></div>`}`;
   }
 
@@ -325,7 +420,8 @@ class ColorLightManagerPanel extends HTMLElement {
         <button class="icon x" data-act="d-rm-scene" data-i="${i}" title="Remove">✕</button></span></div>`).join("");
     const tol = d.tolerances || {};
     return `<div class="hc">
-      <div class="fold-title">${d.id ? "Edit Scene Group" : "New Scene Group"}</div>
+      <div class="fold-title">${d.id ? "Edit Scene Group" : "New Scene Group"}<span class="grow"></span>
+        <button class="btn" data-act="d-cancel">Cancel</button>${this._saveBtn()}</div>
       <div class="rowsbox">
       ${row("Name", "Also names its select entity (Theater → <code>select.theater_scene_group</code>).", `<input data-f="name" value="${esc(d.name)}" placeholder="Theater">`)}
       ${row("Area", "Optional; only for defaults. A group can cover part of a room, or several.", `<select data-f="area_id"><option value="">None</option>${areas.map((a) => `<option value="${esc(a.area_id)}" ${a.area_id === d.area_id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select>`)}
@@ -338,12 +434,11 @@ class ColorLightManagerPanel extends HTMLElement {
         <label>Brightness <input type="number" step="0.5" min="0" data-f="tol.brightness_pct" value="${tol.brightness_pct ?? 3}"> %</label>
         <label>Colour <input type="number" step="0.005" min="0" data-f="tol.xy" value="${tol.xy ?? 0.02}"> xy</label>
         <label>White <input type="number" step="10" min="0" data-f="tol.kelvin" value="${tol.kelvin ?? 150}"> K</label></div>`)}
-      ${row("Settling time", "After a scene starts, how long the group waits before checking the lights (plus the transition).", `<label class="nums"><input type="number" step="0.5" min="0" data-f="grace" value="${d.grace ?? 4}"> s</label>`)}
+      ${row("Settling time", "After a scene starts, the group checks the lights once none has reported for this long (plus the transition, at most 30 s). Zigbee2MQTT reports a scene's lights over several seconds.", `<label class="nums"><input type="number" step="0.5" min="0" data-f="grace" value="${d.grace ?? 2}"> s</label>`)}
       ${row("Transition", "Optional fade when the group starts a scene.", `<label class="nums"><input type="number" step="0.5" min="0" data-f="transition" value="${d.transition ?? ""}" placeholder="none"> s</label>`)}
       ${row("Shared lights at Off", "For a light that's also in another Scene Group.", `<select data-f="off_shared">${opts(OFF_SHARED, d.off_shared)}</select>`)}
       ${row("Off scene", "Optional: run this scene for Off instead of turning the lights off.", `<input data-f="off_scene" list="clm-scenes" value="${esc(d.off_scene || "")}" placeholder="None: turn the lights off">`)}
       </div>
-      <div class="bar"><span class="grow"></span><button class="btn" data-act="d-cancel">Cancel</button><button class="btn accent" data-act="d-save">Save</button></div>
     </div>`;
   }
 
@@ -372,6 +467,9 @@ class ColorLightManagerPanel extends HTMLElement {
           <button class="btn small" data-act="run" data-v="record" data-scene="${esc(s.source_scene)}" ${dis}>${s.copy_entity_id ? "Record again" : "Play &amp; record"}</button>
           <button class="btn small" data-act="run" data-v="compare" data-scene="${esc(s.source_scene)}" ${dis || (s.copy_entity_id ? "" : "disabled")}
             title="${s.copy_entity_id ? "Play the Z2M scene, then the HA copy" : "Play & record it first"}">Compare</button>
+          <span class="pair" title="Each starts from all off. Watch the lights: which one changes more together?">
+            <button class="btn small" data-act="run" data-v="play_z2m" data-scene="${esc(s.source_scene)}" ${dis}>▶ Z2M scene</button>
+            <button class="btn small" data-act="run" data-v="play_ha" data-scene="${esc(s.source_scene)}" ${dis || (s.copy_entity_id ? "" : "disabled")}>▶ HA copy</button></span>
         </div></div>`;
     }).join("");
     return `<div class="hc">
@@ -379,7 +477,8 @@ class ColorLightManagerPanel extends HTMLElement {
       <div class="fold-intro muted">Scenes your Color Light Manager cards use that Home Assistant can't read (a Zigbee2MQTT
         scene is stored in the bulbs). <b>Play &amp; record</b> plays one and saves what the lights do to
         <code>${esc(st.scenes_file)}</code> as "… (HA)". <b>Compare</b> plays the scene, then its copy, and logs how far apart
-        the lights started. Every play turns the scene's lights off first.</div>
+        the lights started. <b>▶ Z2M scene</b> and <b>▶ HA copy</b> play one way only, so you can watch each and
+        compare. Every play turns the scene's lights off first and waits until they've gone quiet.</div>
       <div class="bar">
         <button class="btn" data-act="run" data-v="check" ${dis}>Check</button>
         <button class="btn accent" data-act="run" data-v="record_all" ${dis || (scenes.length ? "" : "disabled")}>Play &amp; record all</button>
@@ -449,6 +548,7 @@ const STYLE = `
   .sdesc { font-size: 13px; color: var(--secondary-text-color); margin-top: 2px; line-height: 1.4; }
   .sdesc code, .copy code { overflow-wrap: anywhere; }
   .lights code { display: inline-block; margin: 2px 2px 0 0; }
+  .pair { display: inline-flex; gap: 6px; padding-left: 8px; border-left: 1px solid var(--divider-color); }
   .acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
   @media (max-width: 700px) { .srow { grid-template-columns: 1fr; } .acts { justify-content: flex-start; } }
   .link { background: none; border: 0; padding: 0; margin-top: 4px; color: var(--primary-color); font: inherit; font-size: 13px; cursor: pointer; }
@@ -475,10 +575,48 @@ const STYLE = `
   .verdict { display: flex; flex-direction: column; gap: 4px; }
   @media (max-width: 700px) { .res { grid-template-columns: 1fr; } .verdict { flex-direction: row; } }
   .intro { line-height: 1.5; margin: 0 0 12px; }
+  /* Design guide §1–2 tokens used here */
+  :host { --ltek-c-icon: #aaa; --ltek-c-icon-hover: #fff; --ltek-c-error: var(--error-color, #f44336); --ltek-c-success: var(--success-color, #4caf50);
+    --ltek-c-accent: var(--primary-color, #2196F3); --ltek-c-accent-fade: rgba(var(--rgb-primary-color,33,150,243),0.12);
+    --ltek-c-accent-fade-soft: rgba(var(--rgb-primary-color,33,150,243),0.08); --ltek-c-error-fade: rgba(244,67,54,0.15);
+    --ltek-icon-sm: 16px; --ltek-icon-lg: 20px; --ltek-r-ctrl: 6px; --ltek-c-on-accent: #fff;
+    --clm-c-theme-accent: var(--accent-color, var(--ltek-c-accent)); }
+  ha-icon { --mdc-icon-size: var(--ltek-icon-sm); display: inline-flex; }
+  .iconbtn { display: inline-flex; align-items: center; justify-content: center; padding: 4px; border: none; border-radius: var(--ltek-r-ctrl);
+    background: transparent; color: var(--ltek-c-icon); cursor: pointer; --mdc-icon-size: var(--ltek-icon-lg); }
+  .iconbtn:hover { color: var(--ltek-c-icon-hover); background: var(--ltek-c-accent-fade-soft); }
+  .iconbtn.on { color: var(--ltek-c-accent); background: var(--ltek-c-accent-fade); }
+  .iconbtn.danger:hover { color: var(--ltek-c-error); background: var(--ltek-c-error-fade); }
+  .iconbtn[disabled] { opacity: .35; pointer-events: none; }
+  .acticons { display: inline-flex; gap: 2px; align-items: center; }
+  .lead-icon { --mdc-icon-size: var(--ltek-icon-lg); color: var(--clm-c-theme-accent); margin-top: 4px; }
+  .gtext { flex: 1; min-width: 0; }
+  @media (max-width: 560px) { .ghead { flex-wrap: wrap; } .gtext { flex-basis: calc(100% - 40px); } .ghead .chip { margin-left: 30px; } .acticons { margin-left: auto; } }
+  .listhead { display: flex; align-items: center; gap: 4px; margin: 0 0 16px; }
+  .addbtn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px dashed var(--ltek-c-accent); border-radius: var(--ltek-r-ctrl);
+    background: none; color: var(--ltek-c-accent); font: inherit; font-size: 14px; cursor: pointer; }
+  .addbtn:hover { background: var(--ltek-c-accent-fade-soft); }
+  .schip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 16px; border: 1px solid var(--divider-color);
+    background: none; color: var(--primary-text-color); font: inherit; font-size: 13px; cursor: pointer; }
+  .schip:hover { border-color: var(--ltek-c-accent); background: var(--ltek-c-accent-fade-soft); }
+  .schip.on { background: var(--ltek-c-accent); border-color: var(--ltek-c-accent); color: var(--ltek-c-on-accent); }
+  .schip.off { color: var(--secondary-text-color); }
+  .schip.off.on { background: var(--ltek-c-accent-fade); color: var(--primary-text-color); border-color: var(--divider-color); }
+  .btn.save.saved { background: var(--ltek-c-success); border-color: var(--ltek-c-success); color: var(--ltek-c-on-accent); opacity: 1; }
+  .fold-title .btn { font-size: 14px; }
+  dialog.jdlg { width: min(720px, 92vw); border: 1px solid var(--divider-color); border-radius: 12px; padding: 16px;
+    background: var(--card-background-color, #1c1c1c); color: var(--primary-text-color); }
+  dialog.jdlg::backdrop { background: rgba(0,0,0,.55); }
+  .jhead { display: flex; align-items: center; justify-content: space-between; font-size: 16px; margin-bottom: 8px; }
+  .jnote { margin-bottom: 8px; }
+  dialog.jdlg textarea { width: 100%; box-sizing: border-box; min-height: 300px; font-family: var(--code-font-family, monospace); font-size: 12px;
+    color: var(--primary-text-color); background: var(--primary-background-color); border: 1px solid var(--divider-color); border-radius: 6px; padding: 8px; }
+  .jbar { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+  .jbar .grow { flex: 1; }
   .bar0 { margin: 0 0 16px; }
   .bar .grow { flex: 1; }
   .group { padding: 12px 0 8px; }
-  .ghead { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 0 16px 8px; }
+  .ghead { display: flex; align-items: flex-start; gap: 10px; padding: 0 16px 8px; }
   .gname { font-size: 20px; }
   .chip { border-radius: 14px; padding: 4px 12px; font-size: 14px; white-space: nowrap; border: 1px solid var(--divider-color); }
   .chip.scene, .chip.applying { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }

@@ -43,7 +43,8 @@ OPTION_NONE = "None"
 OPTION_OFF = "Off"
 
 OFF_SHARED = ("if_unused", "always", "never")
-DEFAULT_GRACE = 4.0  # seconds kept on a just-started scene while the lights settle
+DEFAULT_GRACE = 2.0  # a just-started scene is kept until its lights have been quiet this long
+MAX_APPLYING = 30.0  # … but never longer than this (plus the transition)
 EVAL_DELAY = 0.3  # bursts of state changes are evaluated once
 UNAVAILABLE = (STATE_UNAVAILABLE, STATE_UNKNOWN)
 
@@ -127,6 +128,8 @@ class SceneGroup:
         self.lights_on = 0
         self.last_activated: dict[str, float] = {}
         self._applying_until = 0.0
+        self._applying_started = 0.0
+        self._transition = 0.0
         self._snapshot: dict[str, tuple[str, dict]] | None = None  # for opaque scenes
         self._unsubs: list[CALLBACK_TYPE] = []
         self._eval_unsub: CALLBACK_TYPE | None = None
@@ -211,6 +214,8 @@ class SceneGroup:
             new = expand_lights(self.hass, self.group["members"], [])
             if new != self.lights:
                 self._rewatch()
+        if self.status == APPLYING and self._grace_unsub is not None:
+            self._arm_grace()  # still settling: Zigbee2MQTT reports a scene's lights over several seconds
         self._schedule_eval()
 
     @callback
@@ -247,10 +252,21 @@ class SceneGroup:
         self.since = dt_util.utcnow()
         self.diverged_from = None
         self._snapshot = None
-        wait = float(self.group.get("grace") or DEFAULT_GRACE) + float(transition or 0)
-        self._applying_until = time.monotonic() + wait
+        self._transition = float(transition or 0)
+        self._applying_started = time.monotonic()
+        self._applying_until = self._applying_started + MAX_APPLYING + self._transition
+        self._arm_grace()
+        self._changed(prev)
+
+    @callback
+    def _arm_grace(self) -> None:
+        """(Re)start the quiet timer: the scene is checked once its lights stop reporting (or at the limit)."""
         if self._grace_unsub is not None:
             self._grace_unsub()
+        quiet = float(self.group.get("grace") or DEFAULT_GRACE)
+        now = time.monotonic()
+        wait = max(quiet, self._applying_started + self._transition - now + quiet)
+        wait = min(wait, max(0.0, self._applying_until - now))
 
         @callback
         def _done(_now) -> None:
@@ -259,7 +275,6 @@ class SceneGroup:
             self.evaluate(after_apply=True)
 
         self._grace_unsub = async_call_later(self.hass, wait, _done)
-        self._changed(prev)
 
     # ---- evaluation
     def _tol(self) -> Tolerances:

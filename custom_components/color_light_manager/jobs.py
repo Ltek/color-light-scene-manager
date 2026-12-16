@@ -44,7 +44,7 @@ class Jobs:
         if self.running or self.copies.busy:
             raise HomeAssistantError(f"Busy with {self.label or self.copies.busy}")
         scenes = list(self.copies.candidates)
-        if action in ("record", "compare"):
+        if action in ("record", "compare", "play_z2m", "play_ha"):
             if not scene or scene not in self.copies.candidates:
                 raise HomeAssistantError(f"{scene} isn't a scene to copy")
         jobs = {
@@ -53,6 +53,8 @@ class Jobs:
             "record_all": ("Play & record all", lambda: self._record(scenes)),
             "compare": (f"Compare {self._n(scene)}", lambda: self._compare(scene)),
             "rounds": (f"{rounds} rounds", lambda: self._rounds(scenes, rounds)),
+            "play_z2m": (f"Play {self._n(scene)} (Z2M scene)", lambda: self._play_one(scene, False)),
+            "play_ha": (f"Play {self._n(scene)} (HA copy)", lambda: self._play_one(scene, True)),
         }
         if action not in jobs:
             raise HomeAssistantError(f"Unknown action {action}")
@@ -113,6 +115,16 @@ class Jobs:
                          f"{len(r['lights'])} lights", scene=scene, details=details,
                          data={"copy": r["copy_entity_id"]})
             await asyncio.sleep(2)
+
+    # ---- play one way, to watch
+    async def _play_one(self, scene: str, copy: bool) -> None:
+        self.step = f"{self._n(scene)}: {'HA copy' if copy else 'Z2M scene'}"
+        r = await self.copies.async_measure(scene, copy=copy)
+        how = "HA copy (a command per light)" if copy else "Z2M scene (one group command)"
+        self.log.add("play", f"Played {self._n(scene)}: {how}", scene=scene, details=[
+            f"HA heard from {r['lights_reported']}/{r['lights_total']} lights between {_ms(r['first_ms'])} and "
+            f"{_ms(r['last_first_ms'])} (when Zigbee2MQTT reported them, not when they changed)"],
+            data={"copy": copy, "spread": r["spread_ms"]})
 
     # ---- compare
     async def _pair(self, scene: str) -> tuple[dict[str, Any], dict[str, Any]]:

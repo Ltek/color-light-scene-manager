@@ -34,7 +34,7 @@ from .const import (
     STORAGE_KEY_RECORDINGS,
     STORAGE_VERSION,
 )
-from .play import PlayResult, async_play_and_watch, async_reset_off, capture_light
+from .play import PlayResult, async_play_and_watch, async_reset_off, async_wait_quiet, capture_light
 from .scenes_file import async_upsert_scene
 
 _LOGGER = logging.getLogger(__name__)
@@ -225,7 +225,7 @@ class SceneCopies:
             if all((s := self.hass.states.get(e)) is not None and s.state == "on" for e in quiet):
                 break
             await asyncio.sleep(0.05)
-        await asyncio.sleep(min(0.5, RESET_WAIT))
+        await async_wait_quiet(self.hass, quiet, quiet=min(RESET_WAIT, 2.0), timeout=self.timeout)
         res = await async_play_and_watch(self.hass, scene, quiet, settle=self.settle, timeout=self.timeout)
         off = [e for e in res.reported if (s := self.hass.states.get(e)) is not None and s.state == "off"]
         stray = [e for e in quiet if e not in off and (s := self.hass.states.get(e)) is not None and s.state == "on"]

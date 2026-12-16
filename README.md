@@ -21,7 +21,7 @@ Each group has a select, `select.<name>_scene_group`. Its options are the group'
   it's past the tolerances (brightness 3 %, colour 0.02 xy, white 150 K by default), and the select's
   `diverged_from` attribute says which scene it left. **Off** when every light is off.
 - **Choosing an option** starts that scene, or turns the group off. While a scene fades in, the group keeps it
-  (the settling time, 4 s, plus any transition) and then checks the lights.
+  (until its lights have stopped reporting for 2 s, plus any transition) and then checks the lights.
 - **Off** turns off only the group's lights. A light that's also in another group that's in a scene is left on
   (configurable).
 - **Scenes HA can't read** (a Zigbee2MQTT scene stored in the bulbs) are matched through their HA copy (see Scene
@@ -36,7 +36,7 @@ The page's **Why** list shows, for every scene, whether the lights match it and 
 
 Sidebar → **Color Lights & Scenes** (admins only; also Settings → Devices & services → Color Light & Scene Manager →
 Configure). The *Scene Groups* tab lists every group with the scene it's in, a button per scene, Off and Why, and
-adds or edits a group: name, lights, scenes (in order, each with an optional name), when a group leaves its scene,
+exports or imports groups as JSON (one or all), and adds or edits a group: name, lights, scenes (in order, each with an optional name), when a group leaves its scene,
 the tolerances, the settling time, a transition, shared lights at Off, and an optional Off scene. The *Migration* tab lists the scenes to copy with the lights each will record, and runs everything
 below under **Scene Inspection**: **Check**, **Play & record** (one or all), **Compare** (the scene, then its HA copy) and **Compare all, 3
 rounds**. Every result is kept, newest first, with **Pass** / **Fail** buttons and **Copy report** for the whole log.

@@ -1,5 +1,18 @@
 # Changelog
 
+## v2026.12.16.7
+
+- **Scene Groups no longer flicker to None after a Zigbee2MQTT scene.** Z2M reports a scene's lights one by one over
+  several seconds (8.6 s for the theater's Bright). A just-started scene is now kept until the group's lights have
+  stopped reporting for the settling time (2 s by default, at most 30 s plus the transition), then checked.
+- **Every play starts clean**: after turning the lights off, Play & record, Compare and measure wait until the lights
+  have gone quiet, so late "off" reports don't land in the recording or the numbers.
+- **▶ Z2M scene and ▶ HA copy** on the Migration tab: each plays one way only, from all off, to watch and compare.
+- **Scene Groups tab**: actions are icons (why, export, edit, delete); scenes and Off are chips; a dashed
+  **+ Scene Group** with **Import** and **Export all** beside it. **Export** one group or all as JSON, **Import**
+  them (an existing group is replaced only if you say so; entities not found are listed).
+- **Editor**: Cancel and Save on its title row; Save is a green **Saved** when nothing has changed.
+
 ## v2026.12.16.6
 
 - **Fix: Play & record missed the lights a scene keeps off.** From all off, a light the scene keeps off doesn't

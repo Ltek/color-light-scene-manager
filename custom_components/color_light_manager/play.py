@@ -151,8 +151,32 @@ async def async_reset_off(hass: HomeAssistant, lights: list[str], wait: float, t
         if all((s := hass.states.get(e)) is None or s.state != STATE_ON for e in on):
             break
         await asyncio.sleep(0.05)
-    # A little extra so late reports from the off don't land in the measurement.
-    await asyncio.sleep(min(0.5, wait))
+    # Then wait until they've gone quiet: Zigbee2MQTT can report the off for seconds, and a late report would
+    # land in the measurement (or make a light look like part of the scene).
+    await async_wait_quiet(hass, lights, quiet=min(wait, 2.0), timeout=timeout)
+
+
+async def async_wait_quiet(hass: HomeAssistant, lights: list[str], *, quiet: float, timeout: float) -> None:
+    """Return once none of the lights has reported for `quiet` seconds (or after `timeout`)."""
+    last = [time.monotonic()]
+    ids = set(lights)
+
+    @callback
+    def _on(event: Event) -> None:
+        last[0] = time.monotonic()
+
+    @callback
+    def _filter(data: Any) -> bool:
+        return data.get("entity_id") in ids
+
+    unsubs = [hass.bus.async_listen(t, _on, event_filter=_filter) for t in (EVENT_STATE_CHANGED, EVENT_STATE_REPORTED)]
+    try:
+        start = time.monotonic()
+        while time.monotonic() - start < timeout and time.monotonic() - last[0] < quiet:
+            await asyncio.sleep(0.05)
+    finally:
+        for u in unsubs:
+            u()
 
 
 async def async_play_and_watch(

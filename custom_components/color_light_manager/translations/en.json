@@ -1,0 +1,60 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Color Light & Scene Manager (Ltek)",
+        "description": "Adds the scene copies (Play & record) and the measure action. Rooms come in a later build."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Color Light & Scene Manager is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Scene copies",
+        "data": {
+          "scenes_file": "Scenes file",
+          "exclude": "Never record these lights",
+          "settle_seconds": "Settled after this long with no light reporting",
+          "timeout_seconds": "Give up after"
+        },
+        "data_description": {
+          "scenes_file": "In the config folder. The copies are written here, as the scene editor does (a backup is kept once, beside it).",
+          "exclude": "One pattern per line, * matches anything. Groups are opened up first, then these are left out.",
+          "settle_seconds": "Raise it for scenes with long fades.",
+          "timeout_seconds": "The most time one Play & record or measurement waits."
+        }
+      }
+    }
+  },
+  "services": {
+    "play_and_record": {
+      "name": "Play & record",
+      "description": "Plays a scene, waits until the lights settle, and saves what they did as a scene in scenes.yaml (the HA copy).",
+      "fields": {
+        "scene": {"name": "Scene", "description": "The scene to copy."},
+        "lights": {"name": "Lights", "description": "The lights to record (groups are opened up). Empty: the lights of the card that uses the scene."},
+        "reset": {"name": "Turn the lights off first", "description": "So every light in the scene reports. On by default."},
+        "name": {"name": "Name", "description": "The copy's name. Empty: the scene's name + (HA)."},
+        "include_unreported": {"name": "Also record lights that didn't report", "description": "Off by default: a light that didn't report probably isn't in the scene."}
+      }
+    },
+    "measure": {
+      "name": "Measure",
+      "description": "Plays a scene and reports when each light reported, and the spread from the first to the last.",
+      "fields": {
+        "scene": {"name": "Scene", "description": "The scene to play."},
+        "copy": {"name": "Its HA copy", "description": "Play the scene's Home Assistant copy instead of the scene itself."},
+        "lights": {"name": "Lights", "description": "The lights to watch. Empty: the recorded ones, or the card's."},
+        "reset": {"name": "Turn the lights off first", "description": "On by default, so every run starts the same."},
+        "transition": {"name": "Transition", "description": "Seconds, for scenes that take one (HA scenes do)."}
+      }
+    },
+    "scan_cards": {
+      "name": "Find scenes to copy",
+      "description": "Reads the dashboards again and lists the scenes the Color Light Manager cards use that Home Assistant can't read."
+    }
+  }
+}

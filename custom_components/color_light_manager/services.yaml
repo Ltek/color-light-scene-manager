@@ -1,0 +1,51 @@
+play_and_record:
+  fields:
+    scene:
+      required: true
+      selector:
+        entity:
+          domain: scene
+    lights:
+      selector:
+        entity:
+          domain: light
+          multiple: true
+    reset:
+      default: true
+      selector:
+        boolean: {}
+    name:
+      selector:
+        text: {}
+    include_unreported:
+      default: false
+      selector:
+        boolean: {}
+measure:
+  fields:
+    scene:
+      required: true
+      selector:
+        entity:
+          domain: scene
+    copy:
+      default: false
+      selector:
+        boolean: {}
+    lights:
+      selector:
+        entity:
+          domain: light
+          multiple: true
+    reset:
+      default: true
+      selector:
+        boolean: {}
+    transition:
+      selector:
+        number:
+          min: 0
+          max: 300
+          step: 0.5
+          unit_of_measurement: s
+scan_cards: {}

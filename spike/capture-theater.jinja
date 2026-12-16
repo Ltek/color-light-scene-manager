@@ -1,0 +1,30 @@
+{#- Paste into Developer Tools → Template. Copy the whole result into a file and send it back.
+    Walks light.theater_all_lights_super_group down three levels of groups and prints every entity
+    it reaches (lights and anything else), with the attributes the matcher compares. -#}
+{%- set root = 'light.theater_all_lights_super_group' -%}
+{%- set keys = ['color_mode','brightness','color_temp_kelvin','xy_color','hs_color','rgb_color',
+                'rgbw_color','rgbww_color','effect','supported_color_modes','min_color_temp_kelvin',
+                'max_color_temp_kelvin','entity_id','friendly_name'] -%}
+{%- set ns = namespace(seen=[root], todo=[root], rows=[]) -%}
+{%- for _ in range(4) -%}
+  {%- set level = ns.todo -%}
+  {%- set ns.todo = [] -%}
+  {%- for e in level -%}
+    {%- for m in (state_attr(e, 'entity_id') or []) if m not in ns.seen -%}
+      {%- set ns.seen = ns.seen + [m] -%}
+      {%- set ns.todo = ns.todo + [m] -%}
+    {%- endfor -%}
+  {%- endfor -%}
+{%- endfor -%}
+{%- set out = namespace(d={}) -%}
+{%- for e in ns.seen -%}
+  {%- set s = states[e] -%}
+  {%- set a = namespace(d={'state': s.state if s else 'missing', 'last_changed': (s.last_changed.isoformat() if s else none)}) -%}
+  {%- if s -%}{%- for k in keys if s.attributes[k] is defined -%}
+    {%- set a.d = dict(a.d, **{k: s.attributes[k]}) -%}
+  {%- endfor -%}{%- endif -%}
+  {%- set out.d = dict(out.d, **{e: a.d}) -%}
+{%- endfor -%}
+{{ {'captured_at': now().isoformat(),
+    'scene_select': states('input_select.theater_lighting_scenes'),
+    'entities': out.d} | to_json(pretty_print=true) }}

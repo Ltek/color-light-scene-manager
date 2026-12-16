@@ -1,0 +1,10 @@
+HANDOFF*.md
+PLAN-*.md
+logs/
+configs/
+.venv
+.venv/
+node_modules/
+__pycache__/
+*.pyc
+.pytest_cache/

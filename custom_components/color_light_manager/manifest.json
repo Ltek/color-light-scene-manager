@@ -1,0 +1,24 @@
+{
+  "domain": "color_light_manager",
+  "name": "Color Light & Scene Manager (Ltek)",
+  "after_dependencies": [
+    "lovelace",
+    "mqtt",
+    "scene"
+  ],
+  "codeowners": [
+    "@Ltek"
+  ],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/Ltek/color-light-scene-manager",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/Ltek/color-light-scene-manager/issues",
+  "loggers": [
+    "custom_components.color_light_manager"
+  ],
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "2026.12.16.1"
+}

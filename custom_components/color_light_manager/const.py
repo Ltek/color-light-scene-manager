@@ -1,0 +1,48 @@
+"""Constants for Color Light & Scene Manager."""
+
+from __future__ import annotations
+
+from typing import Final
+
+DOMAIN: Final = "color_light_manager"
+NAME: Final = "Color Light & Scene Manager (Ltek)"
+VERSION: Final = "2026.12.16.1"
+
+# The card whose dashboards are scanned for scenes to copy.
+CARD_TYPE: Final = "custom:color-light-manager-card"
+
+# Options
+CONF_SCENES_FILE: Final = "scenes_file"
+CONF_EXCLUDE: Final = "exclude"
+CONF_SETTLE: Final = "settle_seconds"
+CONF_TIMEOUT: Final = "timeout_seconds"
+
+DEFAULT_SCENES_FILE: Final = "scenes.yaml"
+# Never part of a light list (user's rules): dimmer / relay slaves, Tapo, garage door, router,
+# timed floodlights; and the StormAudio, which sits in the theater's light group.
+DEFAULT_EXCLUDE: Final = [
+    "*_lv",
+    "*_sv",
+    "*tapo*",
+    "*gdo*",
+    "*ax6000*",
+    "*_floodlight_timed",
+    "*storm*",
+]
+DEFAULT_SETTLE: Final = 2.0  # seconds with no light reporting = the scene has settled
+DEFAULT_TIMEOUT: Final = 30.0  # give up waiting after this long
+RESET_WAIT: Final = 3.0  # after turning the lights off before a measurement
+
+# The id prefix of every scene this integration writes to scenes.yaml.
+RECORDED_ID_PREFIX: Final = "clm_"
+RECORDED_NAME_SUFFIX: Final = " (HA)"
+
+STORAGE_VERSION: Final = 1
+STORAGE_KEY_RECORDINGS: Final = f"{DOMAIN}.recordings"
+
+SERVICE_PLAY_AND_RECORD: Final = "play_and_record"
+SERVICE_MEASURE: Final = "measure"
+SERVICE_SCAN: Final = "scan_cards"
+
+SIGNAL_CANDIDATES: Final = f"{DOMAIN}_candidates"
+EVENT_RECORDED: Final = f"{DOMAIN}_scene_recorded"

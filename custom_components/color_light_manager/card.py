@@ -31,6 +31,11 @@ from .const import CARD_FILE, CARD_URL, DOMAIN, LOADER_FILE, LOADER_URL, LOCAL_C
 
 _LOGGER = logging.getLogger(__name__)
 CARD_PATH = Path(__file__).parent / "frontend" / CARD_FILE
+# The editor (built from the same source by tools/build_card.mjs): the card loads it, beside itself, when something is
+# edited, so dashboards never download it.
+EDITOR_FILE = CARD_FILE.replace(".js", "-editor.js")
+EDITOR_PATH = CARD_PATH.with_name(EDITOR_FILE)
+EDITOR_URL = CARD_URL.replace(CARD_FILE, EDITOR_FILE)
 LOADER_PATH = Path(__file__).parent / "frontend" / LOADER_FILE
 DATA_CARD = f"{DOMAIN}_card"
 _CACHE: dict[str, tuple[float, bytes, str]] = {}
@@ -174,6 +179,17 @@ def card_file(path: Path) -> tuple[bytes, str]:
     return body, etag
 
 
+def gz_file(path: Path) -> bytes | None:
+    """The build's .gz of a file, when it's there and made from this very file (else None: send it plain)."""
+    gz = path.with_name(path.name + ".gz")
+    try:
+        if gz.stat().st_mtime + 1 < path.stat().st_mtime:
+            return None
+        return gz.read_bytes()
+    except OSError:
+        return None
+
+
 class SceneCardView(HomeAssistantView):
     """GET the card's (or the loader's) JavaScript (no login, like any Dashboard resource). `no-cache` + ETag, so
     every device asks for a newer copy on each load and gets a quick 304 when nothing changed."""
@@ -188,9 +204,12 @@ class SceneCardView(HomeAssistantView):
     async def get(self, request: web.Request) -> web.Response:
         hass = request.app["hass"]
         body, etag = await hass.async_add_executor_job(card_file, self._path)
-        headers = {"Cache-Control": "no-cache", "ETag": etag}
+        headers = {"Cache-Control": "no-cache", "ETag": etag, "Vary": "Accept-Encoding"}
         if request.headers.get("If-None-Match") == etag:
             return web.Response(status=304, headers=headers)
+        if "gzip" in request.headers.get("Accept-Encoding", "") and (gz := await hass.async_add_executor_job(gz_file, self._path)):
+            return web.Response(body=gz, content_type="application/javascript", charset="utf-8",
+                                headers={**headers, "Content-Encoding": "gzip"})
         return web.Response(body=body, content_type="application/javascript", charset="utf-8", headers=headers)
 
 
@@ -260,6 +279,8 @@ async def async_register_card(hass: HomeAssistant) -> None:
         bust = 0
     try:
         local = await hass.async_add_executor_job(copy_to_www, hass.config.path("www"), CARD_PATH)
+        if EDITOR_PATH.is_file():   # beside the card, where the card looks for it
+            await hass.async_add_executor_job(copy_to_www, hass.config.path("www"), EDITOR_PATH)
     except Exception as err:  # noqa: BLE001 - the integration's own path still works
         _LOGGER.debug("card not copied to www: %s", err)
         local = False
@@ -269,6 +290,7 @@ async def async_register_card(hass: HomeAssistant) -> None:
 
         if not data.get("view"):
             hass.http.register_view(SceneCardView(CARD_PATH))
+            hass.http.register_view(SceneCardView(EDITOR_PATH, EDITOR_URL, f"{DOMAIN}:editor"))
             hass.http.register_view(SceneCardView(LOADER_PATH, LOADER_URL, f"{DOMAIN}:loader"))
             data["view"] = True
     except Exception as err:  # noqa: BLE001 - the integration still works without the card

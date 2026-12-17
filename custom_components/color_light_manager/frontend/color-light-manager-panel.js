@@ -3,7 +3,7 @@
 // them into scenes.yaml, compare each with its copy, and keep the results. Scene Groups: a set of lights and the
 // scenes that replace each other on them; the page edits them and shows which scene each is in, and why. Plain JS,
 // no build step.
-// Version: v2026.12.17.21
+// Version: v2026.12.17.22
 
 const DOMAIN = "color_light_manager";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1227,7 +1227,7 @@ Object.assign(ColorLightManagerPanel.prototype, {
           keeping what it differed in as its own settings. Nothing changes on a dashboard until you move a card.</div>
         ${inline.some((c) => !c.design) ? `<div class="listhead pad0"><button class="btn small accent" data-act="dz-import">Import all cards</button></div>` : ""}
         <div class="rowsbox">${this._dcards ? (cards.map(crow).join("") || `<div class="pad muted">No Color Light Manager cards found.</div>`) : `<div class="pad muted">Looking at the dashboards…</div>`}</div></div>
-      ${this._fold("d-libs", "Style libraries", customElements.get(`${CARD_TAG}-editor`) ? `<div class="pad0" id="dz-libs"></div>` : `<div class="pad muted">Reload the page to load the card's code.</div>`,
+      ${this._fold("d-libs", "Style libraries", customElements.get(`${CARD_TAG}-editor`) ? `<div class="pad0" id="dz-libs"></div>` : (this._needEditor(), `<div class="pad muted">Loading the style editor…</div>`),
         { intro: `Frame Styles, Header Rules and Button Styles, shared by every card design (and by Easy Entity Styler). A design picks them in
           its Card Appearance and section settings.` })}`;
   },
@@ -1240,12 +1240,24 @@ Object.assign(ColorLightManagerPanel.prototype, {
   _renderDesigner(st) {
     const d = this._ddraft;
     const ready = !!customElements.get(`${CARD_TAG}-editor`);
+    if (!ready) this._needEditor();
     return `<div class="hc"><div class="ghead"><ha-icon class="lead-icon" icon="mdi:view-dashboard-edit-outline"></ha-icon>
         <div class="gtext"><input class="dname" data-dz="name" value="${esc(d.name)}" placeholder="Design name">
           <div class="muted">${d.id ? `<code>design: ${esc(d.id)}</code>` : "New design"} · the preview is the real card</div></div>
         <span class="acticons"><button class="btn" data-act="dz-cancel">Cancel</button>${this._designSaveBtn()}</span></div></div>
       ${ready ? `<div class="designer"><div class="dz-ed" id="dz-editor"></div><div class="dz-pv"><div class="muted pvt">Preview</div><div id="dz-preview"></div></div></div>`
-        : `<div class="hc"><div class="pad">The card's code isn't loaded on this page yet: reload the page.</div></div>`}`;
+        : `<div class="hc"><div class="pad muted">Loading the designer…</div></div>`}`;
+  },
+  /** The card's editor (its own file, loaded by the card). The card itself comes with the page's loader. */
+  _needEditor() {
+    if (customElements.get(`${CARD_TAG}-editor`) || this._edLoading || this._edFailed) return;
+    this._edLoading = (async () => {
+      await Promise.race([customElements.whenDefined(CARD_TAG), new Promise((r) => setTimeout(r, 15000))]);
+      const Card = customElements.get(CARD_TAG);
+      if (Card?.loadEditor) await Card.loadEditor();
+      if (!customElements.get(`${CARD_TAG}-editor`)) throw new Error("the card isn't loaded on this page: reload it");
+    })().catch((err) => { this._edFailed = true; this._msg = { err: true, text: `The card's editor didn't load: ${err?.message || err}` }; })
+      .finally(() => { this._edLoading = null; this._render(); });
   },
   _mountLibs() {
     const host = this._root.getElementById("dz-libs");

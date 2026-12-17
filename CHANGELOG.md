@@ -1,5 +1,16 @@
 # Changelog
 
+## v2026.12.17.22
+
+- **The card is a quarter of the size on dashboards.** It's now built from one source
+  (`frontend/src/color-light-scene-card.js`, by `tools/build_card.mjs`) into two minified files: the card (165 KB,
+  47 KB gzipped), which every dashboard loads, and its editor (443 KB, 101 KB gzipped), loaded only when something is
+  edited (the designer, the style libraries, a card's editor). Before: one 1.1 MB file. The integration sends them
+  gzipped to browsers that take it.
+- Code nothing used any more is gone (the old Scene Manager, Scene Groups helper manager, Color Entities manager,
+  local Favorites panel, old Fixture Profile panels, unused card-frame helpers): 55 KB of source.
+- Fix: a pointer card's editor could be replaced by the full editor when a style library loaded after it.
+
 ## v2026.12.17.21
 
 - **The designer** holds only what belongs to the design: Scene Group (now first), Card Appearance (with the

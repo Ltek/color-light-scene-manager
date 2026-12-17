@@ -1,0 +1,12 @@
+{
+  "name": "color-light-scene-manager-tools",
+  "private": true,
+  "type": "module",
+  "description": "Builds the card (tools/build_card.mjs)",
+  "devDependencies": {
+    "acorn": "8.19.2",
+    "acorn-walk": "8.3.5",
+    "eslint-scope": "8.4.0",
+    "esbuild": "0.28.2"
+  }
+}

@@ -95,7 +95,11 @@ async def test_card_file_is_served_with_an_etag(tmp_path):
     from custom_components.color_light_manager.const import VERSION  # noqa: PLC0415
 
     assert f"// Version: v{VERSION}".encode() in body[:2000], "the card's version is the integration's"
-    assert f"const BUILD_NUMBER = 'v{VERSION}';".encode() in body
+    assert f'"v{VERSION}"'.encode() in body, "BUILD_NUMBER (minified)"
+    assert card_mod.EDITOR_PATH.is_file() and b"__clscCore" in card_mod.EDITOR_PATH.read_bytes()[:3000]
+    import gzip  # noqa: PLC0415
+
+    assert gzip.decompress(card_mod.gz_file(path)) == body, "the .gz is this build's"
     # The www copy: written once, then left alone while unchanged.
     www = tmp_path / "www"
     assert card_mod.copy_to_www(str(www), path) is False  # www wasn't there: /local serves it from the next start
@@ -185,3 +189,17 @@ async def test_a_hand_made_group_with_the_same_scenes_replaces_the_helper(theate
     await client.send_json({"id": 3, "type": f"{DOMAIN}/migration/link_group", "helper": prop["helper"], "group": other.id})
     p3 = (await client.receive_json())["result"]["proposals"][0]
     assert p3["imported"] == "other" and p3["imported_how"] == "made"
+
+
+async def test_card_and_editor_served_gzipped_with_etag(theater, hass_client_no_auth):
+    from custom_components.color_light_manager.card import EDITOR_URL  # noqa: PLC0415
+    from custom_components.color_light_manager.const import CARD_URL  # noqa: PLC0415
+
+    client = await hass_client_no_auth()
+    for url in (CARD_URL, EDITOR_URL):
+        r = await client.get(url, headers={"Accept-Encoding": "gzip"}, auto_decompress=False)
+        assert r.status == 200 and r.headers["Content-Encoding"] == "gzip", url
+        r2 = await client.get(url, headers={"If-None-Match": r.headers["ETag"]})
+        assert r2.status == 304
+        r3 = await client.get(url, headers={"Accept-Encoding": "identity"})
+        assert r3.status == 200 and "Content-Encoding" not in r3.headers and (await r3.text()).startswith("// ===")

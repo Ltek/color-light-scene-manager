@@ -138,3 +138,10 @@ Settings → Devices & services → Color Light & Scene Manager → Configure: t
 (patterns, one per line; by default `*_lv`, `*_sv`, Tapo, `gdo`, `ax6000`, `*_floodlight_timed`), how long
 "settled" is, the time-out, whether Learn also writes an HA scene to the scenes file (off: not needed, and an HA
 scene changes its lights one by one), and the Zigbee2MQTT base topic.
+
+## Building the card
+
+The card's source is `custom_components/color_light_manager/frontend/src/color-light-scene-card.js`. `tools/release.sh`
+builds it (`cd tools && npm ci`, then `node tools/build_card.mjs`) into `frontend/color-light-scene-card.js` and
+`frontend/color-light-scene-card-editor.js`, with a `.gz` of each. The built files are committed, so HACS installs
+them as they are.

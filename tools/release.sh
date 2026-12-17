@@ -22,11 +22,18 @@ PY
 sed -i "s|^// Version: v.*|// Version: v$V|" $CC/frontend/color-light-manager-panel.js
 node --check $CC/frontend/color-light-manager-panel.js
 # The card ships with the integration: same version, load probe and its tests.
+# The card ships with the integration: the source (src/) gets the version, then the build makes the card and its
+# editor (minified, with .gz); the load probe and the card tests run on the built files, and on the source.
+SRC=$CC/frontend/src/color-light-scene-card.js
 CARD=$CC/frontend/color-light-scene-card.js
-sed -i -e "s|^// Version: v.*|// Version: v$V|" -e "s|^const BUILD_NUMBER = '.*';|const BUILD_NUMBER = 'v$V';|" $CARD
-node --check $CARD
+sed -i -e "s|^// Version: v.*|// Version: v$V|" -e "s|^const BUILD_NUMBER = '.*';|const BUILD_NUMBER = 'v$V';|" $SRC
+node --check $SRC
+[ -d tools/node_modules ] || (cd tools && npm ci --no-audit --no-fund)
+node tools/build_card.mjs
+node --check $CARD && node --check $CC/frontend/color-light-scene-card-editor.js
 node /shared/user/code/_tests/probe.mjs "$ROOT/$CARD"
 node /shared/user/code/_tests/clsc-card.test.mjs "$ROOT/$CARD"
+node /shared/user/code/_tests/clsc-card.test.mjs "$ROOT/$SRC" | tail -1
 cmp -s $CC/strings.json $CC/translations/en.json || { echo "translations/en.json differs from strings.json"; exit 1; }
 ~/.venvs/color-light-manager/bin/python -m pytest -q -p no:cacheprovider
 find . -name __pycache__ -prune -exec rm -rf {} +

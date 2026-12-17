@@ -63,6 +63,9 @@ def builder_state(hass: HomeAssistant) -> dict[str, Any]:
         "built": [built.info(sc) for sc in built.scenes.values()],
         "palette": built.palette(),
         "methods": lights.methods,
+        "effective": lights.effective(),
+        "light_info": lights.lights_state(),
+        "fixture_profiles": lights.profiles_state(),
         "last_colors": lights.last_colors,
         "favorites": lights.favorites,
     }
@@ -123,7 +126,7 @@ async def _b_try(hass, msg):
     """Show the values on the lights without saving (a command per light)."""
     from .apply import async_apply_targets  # noqa: PLC0415
 
-    await async_apply_targets(hass, msg["lights"], methods=_lights(hass).methods)
+    await async_apply_targets(hass, msg["lights"], methods=_lights(hass).effective())
 
 
 async def _l_method(hass, msg):
@@ -175,7 +178,7 @@ async def _m_import_methods(hass, msg):
     done = []
     for card in copies.cards:
         for light, m in _card_methods(hass, card).items():
-            if lights.methods.get(light) or light in done:
+            if lights.method(light) or light in done:
                 continue
             await lights.async_set_method(light, m.get("white"), bool(m.get("effect_separate")))
             done.append(light)
@@ -236,7 +239,45 @@ async def _d_move(hass, msg):
     return {"moved": res, "design_cards": await _designs(hass).async_cards()}
 
 
+async def _fx_save(hass, msg):
+    return {"saved_profile": (await _lights(hass).async_save_profile(msg["profile"]))["id"]}
+
+
+async def _fx_delete(hass, msg):
+    await _lights(hass).async_delete_profile(msg["profile"])
+
+
+async def _fx_order(hass, msg):
+    await _lights(hass).async_order_profiles(msg["ids"])
+
+
+async def _fx_assign(hass, msg):
+    for light in msg["lights"]:
+        await _lights(hass).async_assign(light, msg.get("profile"))
+
+
+async def _l_override(hass, msg):
+    for light in msg["lights"]:
+        await _lights(hass).async_set_overrides(light, msg["patch"])
+
+
+async def _fx_preview(hass, msg):
+    """Calibration: show a value on lights, each with the given properties (a profile being tuned) or its own."""
+    from .apply import async_apply_targets  # noqa: PLC0415
+
+    lt = _lights(hass)
+    eff = lt.effective()
+    methods = {e: (msg.get("props") or {}).get(e, eff.get(e) or {}) for e in msg["lights"]}
+    await async_apply_targets(hass, {e: {"state": "on", **msg["value"]} for e in msg["lights"]}, methods=methods)
+
+
 BUILDER_COMMANDS = [
+    _cmd("fixtures/save", {vol.Required("profile"): dict}, _fx_save),
+    _cmd("fixtures/delete", {vol.Required("profile"): str}, _fx_delete),
+    _cmd("fixtures/order", {vol.Required("ids"): [str]}, _fx_order),
+    _cmd("fixtures/assign", {vol.Required("lights"): [str], vol.Optional("profile"): vol.Any(None, str)}, _fx_assign),
+    _cmd("fixtures/preview", {vol.Required("lights"): [str], vol.Required("value"): dict, vol.Optional("props"): dict}, _fx_preview),
+    _cmd("lights/override", {vol.Required("lights"): [str], vol.Required("patch"): dict}, _l_override),
     _cmd("designs/cards", {}, _d_cards),
     _cmd("designs/get", {vol.Required("design"): str}, _d_get),
     _cmd("designs/save", {vol.Required("design"): dict}, _d_save),
@@ -300,7 +341,7 @@ def cards_state(hass: HomeAssistant) -> list[dict[str, Any]]:
                     "helpers_made": {h: next((g.id for g in groups.groups.values() if g.group.get("imported_from") == h), None)
                                      for h in c["helpers"]},
                     "methods_all": m,
-                    "methods_missing": sorted(l for l in m if not (lights and lights.methods.get(l)))})
+                    "methods_missing": sorted(l for l in m if not (lights and lights.method(l)))})
     return out
 
 

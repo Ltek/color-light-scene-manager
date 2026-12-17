@@ -63,7 +63,8 @@ def card_state(hass: HomeAssistant) -> dict[str, Any]:
         "version": VERSION,
         "ready": lights is not None and groups is not None,
         "groups": out_groups,
-        "methods": dict(lights.methods) if lights else {},
+        # what each light is driven with (its Fixture Profile + its own settings), in the card's terms
+        "methods": {e: {k: v for k, v in m.items() if k in ("white", "effect_separate")} for e, m in lights.effective().items()} if lights else {},
         "last_colors": dict(lights.last_colors) if lights else {},
         "favorites": list(lights.favorites) if lights else [],
         # id -> {updated, name}: a card asks for its design again when `updated` changes

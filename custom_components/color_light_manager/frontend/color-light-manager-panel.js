@@ -3,7 +3,7 @@
 // them into scenes.yaml, compare each with its copy, and keep the results. Scene Groups: a set of lights and the
 // scenes that replace each other on them; the page edits them and shows which scene each is in, and why. Plain JS,
 // no build step.
-// Version: v2026.12.17.18
+// Version: v2026.12.17.19
 
 const DOMAIN = "color_light_manager";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -87,7 +87,7 @@ class ColorLightManagerPanel extends HTMLElement {
     }
     if (this._tab === "designs" && !this._dcards && !this._dcardsAsked) this._loadDesignCards();
     if (this._openDesign && this._state?.designs) { const id = this._openDesign; this._openDesign = null; if (this._state.designs.some((d) => d.id === id)) { this._designEdit(id); return; } }
-    if (!this._draft && !this._sdraft && !this._ddraft && !this._root?.activeElement?.matches?.("input, select")) this._render();  // don't redraw while editing
+    if (!this._draft && !this._sdraft && !this._ddraft && !this._fxdraft && !this._root?.activeElement?.matches?.("input, select")) this._render();  // don't redraw while editing
   }
 
   async _send(msg) {
@@ -110,9 +110,13 @@ class ColorLightManagerPanel extends HTMLElement {
     if (act === "msg-close") { this._msg = null; this._render(); return; }
     if (act === "run") { this._send({ type: "run", data: { action: v, ...(scene ? { scene } : {}) } }); return; }
     if (act.startsWith("s-")) { this._sceneClick(act, b); return; }
-    if (act.startsWith("l-") || act.startsWith("f-")) { this._lightsClick(act, b); return; }
+    if ((act.startsWith("l-") && act !== "l-chip" && act !== "l-chips-clear") || act.startsWith("f-")) { this._lightsClick(act, b); return; }
     if (act.startsWith("p-")) { this._paletteClick(act, b); return; }
     if (act.startsWith("dz-")) { this._designClick(act, b); return; }
+    if (act.startsWith("x-")) { this._fxClick(act, b); return; }
+    if (act === "fold") { this._folds ||= new Set(); this._folds.has(v) ? this._folds.delete(v) : this._folds.add(v); this._render(); return; }
+    if (act === "l-chip") { this._lchips ||= new Set(); this._lchips.has(v) ? this._lchips.delete(v) : this._lchips.add(v); this._render(); return; }
+    if (act === "l-chips-clear") { this._lchips = new Set(); this._render(); return; }
     if (act === "m-methods") { this._send({ type: "migration/import_methods", data: {} }); return; }
     if (act === "s-from-yaml") { this._sceneFromYaml(b.dataset.e); return; }
     if (act === "verdict") {
@@ -172,6 +176,7 @@ class ColorLightManagerPanel extends HTMLElement {
   _onInput(e) {
     if (e.target.dataset?.sf) { this._sceneField(e.target, false); return; }
     if (e.target.dataset?.lf) { this._lightsFilter(e.target); return; }
+    if ((e.target.dataset?.xm || e.target.dataset?.xp || e.target.dataset?.cal) && e.target.type !== "checkbox" && e.target.tagName !== "SELECT") { this._fxInput(e.target); return; }
     if (e.target.dataset?.pn === "name") { this._pname = e.target.value; return; }
     if (e.target.dataset?.dz === "name" && this._ddraft) { this._ddraft.name = e.target.value; this._syncDesignSave(); return; }
     const f = e.target.dataset?.f;
@@ -263,7 +268,9 @@ class ColorLightManagerPanel extends HTMLElement {
       if (id && !this._sdraft.lights[id]) { this._sdraft.lights[id] = { state: "on", brightness: 200, color_mode: "color_temp", color_temp_kelvin: 2700 }; this._scenePlan(); this._syncSceneSave(); }
       return;
     }
-    if (e.target.dataset?.lm) { this._lightsMethod(e.target); return; }
+    if (e.target.dataset?.lo) { this._lightOverride(e.target); return; }
+    if (e.target.dataset?.lp !== undefined && e.target.tagName === "SELECT") { this._lightProfile(e.target); return; }
+    if (e.target.dataset?.xm || e.target.dataset?.xp || e.target.dataset?.cal) { this._fxInput(e.target); return; }
     if (e.target.dataset?.fn) { this._favRename(e.target); return; }
     if (e.target.dataset?.pe) { this._paletteEdit(e.target); return; }
     this._onChangeNow(e);
@@ -608,6 +615,28 @@ const STYLE = `
   .msg.err { border-left-color: var(--error-color, #f44336); }
   .msg .icon { margin-left: auto; }
   .warntxt { color: var(--warning-color, #ff9800) !important; }
+  .fold { padding-top: 0; }
+  .fold-head { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: none; color: inherit; font: inherit; cursor: pointer; padding: 12px 16px; text-align: left; }
+  .fold-head .fold-title { margin: 0; padding: 0; }
+  .fold-head .cnt { margin-left: auto; }
+  .fold-head .todo { margin-left: auto; padding: 2px 10px; border-radius: 12px; border: 1px solid var(--accent-color, var(--primary-color)); color: var(--accent-color, var(--primary-color)); font-size: .85em; }
+  .fold-head .todo + .cnt { margin-left: 8px; }
+  .chiprow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
+  .fchip { border: 1px solid var(--divider-color); background: none; color: inherit; border-radius: 14px; padding: 3px 10px; font: inherit; font-size: .9em; cursor: pointer; }
+  .fchip.on { border-color: var(--primary-color); background: var(--primary-color); color: var(--text-primary-color, #fff); }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; align-items: center; }
+  .tchip { font-size: .8em; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--divider-color); }
+  .tchip.prof { border-color: var(--primary-color); color: var(--primary-color); }
+  .small { font-size: .85em; }
+  .lrow3 { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 14px; align-items: center; padding: 8px 16px; border-top: 1px solid var(--divider-color); }
+  .lrow3 .lctl { grid-column: 2; display: flex; flex-wrap: wrap; gap: 6px 16px; }
+  .lrow3 .lctl select { max-width: 100%; }
+  .fxgrid { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; }
+  .fxgrid .sub { font-weight: 500; margin-top: 8px; }
+  .fxgrid label { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .fxgrid input[type=number] { width: 90px; }
+  .gains { display: flex; flex-wrap: wrap; gap: 14px; }
+  .gains input[type=range] { width: 140px; }
   .designer { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 44%); gap: 16px; align-items: start; margin-top: 12px; }
   .designer .dz-pv { position: sticky; top: 8px; }
   .designer .pvt { margin: 0 0 6px 4px; }
@@ -941,38 +970,207 @@ Object.assign(ColorLightManagerPanel.prototype, {
   },
 
   // ---------------------------------------------------------------- Lights: Send Methods, last colours, Favorites
+  // A collapsible section: collapsed by default; `count` (to do) shows on its header.
+  _fold(key, title, body, { count = 0, intro = "", open: dflt = false, extra = "" } = {}) {
+    this._folds ||= new Set(); this._foldsInit ||= new Set();
+    if (dflt && !this._foldsInit.has(key)) { this._foldsInit.add(key); this._folds.add(key); }
+    const open = this._folds.has(key);
+    return `<div class="hc fold ${open ? "open" : ""}"><button class="fold-head" data-act="fold" data-v="${esc(key)}" aria-expanded="${open}">
+        <ha-icon icon="mdi:chevron-${open ? "down" : "right"}"></ha-icon><span class="fold-title">${title}</span>
+        ${count ? `<span class="todo">${count} to do</span>` : ""}${extra}</button>
+      ${open ? `${intro ? `<div class="fold-intro muted">${intro}</div>` : ""}${body}` : ""}</div>`;
+  },
+
+  // ---------------------------------------------------------------- Lights: Fixture Profiles, each light, Palette, Favorites
   _renderLights(st) {
-    const q = (this._lq || "").toLowerCase().split(/\s+/).filter(Boolean);
-    const all = this._entities("light").filter((e) => !Array.isArray(this._hass.states[e]?.attributes?.entity_id));
-    const shown = all.filter((e) => q.every((w) => `${e} ${this._fn(e)}`.toLowerCase().includes(w)));
-    const methods = st.methods || {}, last = st.last_colors || {};
-    const rows = shown.slice(0, 200).map((e) => {
-      const m = methods[e] || {}, lc = last[e];
-      return `<div class="lrow2">
-        <span class="sw big" style="background:${lc ? targetCss(lc) : "transparent"}" title="${lc ? `Last colour, ${esc(day(lc.at))} ${esc(time(lc.at))}` : "No colour seen yet"}"></span>
-        <div class="linfo"><div>${esc(this._fn(e))}</div><code>${esc(e)}</code></div>
-        <label class="nums" title="How this light's controller wants a white sent">White as <select data-lm="white" data-e="${esc(e)}">${WHITE_FORMATS.map(([v, l]) => `<option value="${v}" ${(m.white || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-        <label class="nums" title="Send an effect in its own command (some controllers flash when colour and effect arrive together)"><input type="checkbox" data-lm="effect" data-e="${esc(e)}" ${m.effect_separate ? "checked" : ""}> Effect separately</label>
-      </div>`;
-    }).join("");
     const favs = (st.favorites || []).map((f, i, arr) => `<div class="lrow2">
         <span class="sw big" style="background:${targetCss({ state: "on", ...f.value })}"></span>
         <input data-fn="${esc(f.id)}" value="${esc(f.name)}">
         <span class="acticons">${ICON_BTN("f-up", "mdi:chevron-up", "Up", f.id, "", i ? "" : "disabled")}${ICON_BTN("f-down", "mdi:chevron-down", "Down", f.id, "", i < arr.length - 1 ? "" : "disabled")}
         ${ICON_BTN("f-make", "mdi:palette-swatch-variant", "Make a Color Entity from this colour", f.id)}
         ${ICON_BTN("f-delete", "mdi:trash-can-outline", "Delete", f.id, "danger")}</span></div>`).join("");
-    return `<div class="hc"><div class="fold-title">Send Methods</div>
-        <div class="fold-intro muted">How each light's controller wants a white sent. Used for everything this integration sends (scenes,
-          the card, automations and voice through its actions). The swatch is the light's last colour, the same on every device.</div>
-        <div class="pad0"><input data-lf="q" value="${esc(this._lq || "")}" placeholder="Search lights"></div>
-        <div class="rowsbox">${rows || `<div class="pad muted">No lights match.</div>`}${shown.length > 200 ? `<div class="pad muted">${shown.length - 200} more: search to narrow.</div>` : ""}</div></div>
-      ${this._renderPalette(st)}
-      <div class="hc"><div class="fold-title">Favorites</div>
-        <div class="fold-intro muted">Colours to try out, shared by every device and user. The card's ★ saves one. When you like one, make it a
-          Color Entity (<ha-icon icon="mdi:palette-swatch-variant" style="--mdc-icon-size:16px"></ha-icon>) so buttons and scenes can use it.</div>
-        <div class="listhead pad0"><input type="color" data-fadd="c" value="#ffb347"><button class="addbtn" data-act="f-add"><ha-icon icon="mdi:plus"></ha-icon>Favorite</button></div>
-        <div class="rowsbox">${favs || `<div class="pad muted">No favorites yet.</div>`}</div></div>`;
+    return this._renderFixtureProfiles(st) + this._renderLightList(st) + this._renderPalette(st)
+      + this._fold("favorites", "Favorites", `<div class="listhead pad0"><input type="color" data-fadd="c" value="#ffb347"><button class="addbtn" data-act="f-add"><ha-icon icon="mdi:plus"></ha-icon>Favorite</button></div>
+        <div class="rowsbox">${favs || `<div class="pad muted">No favorites yet.</div>`}</div>`, { intro: `Colours to try out, shared by every device and user. The card's ★ saves one. When you like one, make it a
+          Color Entity (<ha-icon icon="mdi:palette-swatch-variant" style="--mdc-icon-size:16px"></ha-icon>) so buttons and scenes can use it.`, extra: `<span class="muted cnt">${(st.favorites || []).length}</span>` });
   },
+
+  _propsLabel(p) {
+    const out = [];
+    if (p.white && p.white !== "kelvin") out.push(`white as ${p.white}`);
+    if (p.white === "kelvin") out.push("white as Kelvin");
+    if (p.effect_separate) out.push("effect separately");
+    if (p.effect_separate === false) out.push("effect together");
+    if (p.kelvin_min || p.kelvin_max) out.push(`${p.kelvin_min || "…"}–${p.kelvin_max || "…"} K`);
+    if (p.brightness_floor) out.push(`floor ${Math.round(p.brightness_floor / 2.55)} %`);
+    if (p.no_transition) out.push("no transition");
+    if (p.kelvin_offset) out.push(`${p.kelvin_offset > 0 ? "+" : ""}${p.kelvin_offset} K`);
+    const g = ["r", "g", "b"].filter((c) => p[`gain_${c}`] != null && p[`gain_${c}`] !== 1);
+    if (g.length) out.push(`tuned ${g.map((c) => `${c.toUpperCase()}×${p[`gain_${c}`]}`).join(" ")}`);
+    return out.join(" · ") || "defaults";
+  },
+
+  _renderFixtureProfiles(st) {
+    const ps = st.fixture_profiles || [];
+    if (this._fxdraft) return this._fold("fixtures", "Fixture Profiles", this._renderProfileEditor(st), { open: true });
+    const rows = ps.map((p, i) => `<div class="lrow2">
+        <ha-icon icon="mdi:led-strip-variant"></ha-icon>
+        <div class="linfo"><div><b>${esc(p.name)}</b> <span class="muted">· ${p.lights} light${p.lights === 1 ? "" : "s"}</span></div>
+          <div class="muted">${[p.match?.manufacturer, p.match?.model, p.match?.device_type].filter(Boolean).map(esc).join(" · ") || "no rule: picked by hand only"}</div>
+          <div class="muted">${esc(this._propsLabel(p.props || {}))}</div></div>
+        <span class="acticons">${ICON_BTN("x-up", "mdi:chevron-up", "Earlier (the first matching rule wins)", p.id, "", i ? "" : "disabled")}${ICON_BTN("x-down", "mdi:chevron-down", "Later", p.id, "", i < ps.length - 1 ? "" : "disabled")}
+          ${ICON_BTN("x-edit", "mdi:pencil", "Edit", p.id)}${ICON_BTN("x-delete", "mdi:trash-can-outline", "Delete", p.id, "danger", `data-name="${esc(p.name)}"`)}</span></div>`).join("");
+    return this._fold("fixtures", "Fixture Profiles", `<div class="listhead pad0"><button class="addbtn" data-act="x-new"><ha-icon icon="mdi:plus"></ha-icon>Fixture Profile</button><span class="grow"></span>
+        ${ICON_BTN("x-import", "mdi:import", "Import Fixture Profiles")}${ICON_BTN("x-export", "mdi:export-variant", "Export every Fixture Profile", "", "", ps.length ? "" : "disabled")}</div>
+      <div class="rowsbox">${rows || `<div class="pad muted">No Fixture Profiles.</div>`}</div>`,
+      { intro: `How a kind of controller wants to be driven: how a white is sent, the effect in its own command, its white range, the lowest level it
+        lights at, no transition, and colour tuning. A light gets the first profile whose rule matches its device (manufacturer, model, type), or one
+        you pick for it, and can still change single settings in the list below.`, extra: `<span class="muted cnt">${ps.length}</span>` });
+  },
+
+  _renderProfileEditor(st) {
+    const d = this._fxdraft, p = d.props, m = d.match, info = st.light_info || {};
+    const vals = (k) => [...new Set(Object.values(info).map((x) => x[k]).filter(Boolean))].sort();
+    const dl = (id, list) => `<datalist id="${id}">${list.map((v) => `<option value="${esc(v)}"></option>`).join("")}</datalist>`;
+    const covered = Object.entries(info).filter(([e, x]) => x.profile === d.id).map(([e]) => e);
+    const num = (k, step, min, max, ph = "") => `<input type="number" data-xp="${k}" step="${step}" min="${min}" max="${max}" value="${p[k] ?? ""}" placeholder="${ph}">`;
+    const gain = (c) => `<label class="nums">${c.toUpperCase()} <input type="range" min="0.5" max="1.5" step="0.01" data-xp="gain_${c}" value="${p[`gain_${c}`] ?? 1}"><span>${(p[`gain_${c}`] ?? 1).toFixed(2)}</span></label>`;
+    const lightOpts = (sel, list) => Object.keys(info).filter((e) => !list || list.includes(e)).sort().map((e) => `<option value="${esc(e)}" ${e === sel ? "selected" : ""}>${esc(info[e].name)}</option>`).join("");
+    const cal = this._cal || {};
+    return `<div class="pad0 ghead"><input class="dname" data-xm="name" value="${esc(d.name)}" placeholder="Profile name"><span class="grow"></span>
+        <span class="acticons"><button class="btn" data-act="x-cancel">Cancel</button><button class="btn save ${this._fxDirty() ? "accent" : "saved"}" data-act="x-save" ${this._fxDirty() ? "" : "disabled"}>${this._fxDirty() ? "Save" : "Saved"}</button></span></div>
+      <div class="pad0 fxgrid">
+        <div class="sub">Covers lights whose device has <span class="muted">(empty = any; no rule at all = picked by hand only)</span></div>
+        <label>Manufacturer <input data-xm="manufacturer" list="xm-man" value="${esc(m.manufacturer || "")}"></label>${dl("xm-man", vals("manufacturer"))}
+        <label>Model <input data-xm="model" list="xm-mod" value="${esc(m.model || "")}"></label>${dl("xm-mod", vals("model"))}
+        <label>Device type <select data-xm="device_type"><option value="">Any</option>${["RGBCCT", "RGBW", "RGB", "CCT", "Dimmer", "On/off"].map((t) => `<option ${m.device_type === t ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+        <div class="muted">${covered.length ? `Covers now: ${covered.map((e) => esc(info[e].name)).join(", ")}` : "Covers no lights now (save to see the lights a new rule covers)."}</div>
+        <div class="sub">Sending</div>
+        <label>White as <select data-xp="white">${WHITE_FORMATS.map(([v, l]) => `<option value="${v}" ${(p.white || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+        <label class="chk"><input type="checkbox" data-xp="effect_separate" ${p.effect_separate ? "checked" : ""}> Send an effect in its own command (colour first)</label>
+        <label class="chk"><input type="checkbox" data-xp="no_transition" ${p.no_transition ? "checked" : ""}> No transition (for controllers that ignore it or flash with it)</label>
+        <label>White range ${num("kelvin_min", 50, 1000, 10000, "min K")} – ${num("kelvin_max", 50, 1000, 10000, "max K")} <span class="muted">whites outside are clamped</span></label>
+        <label>Lowest level ${num("brightness_floor", 1, 1, 254, "1–254")} <span class="muted">the level it first visibly lights at: 1 % is sent as this</span></label>
+        <div class="sub">Colour tuning</div>
+        <label>White shift ${num("kelvin_offset", 50, -3000, 3000, "0")} K</label>
+        <div class="gains">${gain("r")}${gain("g")}${gain("b")}</div>
+        <div class="sub">Calibrate <span class="muted">(shows a colour on a reference light and on one of these lights, with the tuning above, without saving)</span></div>
+        <label>Reference <select data-cal="ref"><option value="">Pick a light…</option>${lightOpts(cal.ref)}</select></label>
+        <label>This profile's light <select data-cal="test"><option value="">Pick a light…</option>${lightOpts(cal.test, covered.length ? covered : null)}</select></label>
+        <label>Colour <input type="color" data-cal="c" value="${cal.c || "#ffffff"}"> or white <input type="number" data-cal="k" min="2000" max="6500" step="100" value="${cal.k || ""}" placeholder="K"> at <input type="number" data-cal="b" min="1" max="100" value="${cal.b || 60}"> %</label>
+        <div><button class="btn small accent" data-act="x-cal" ${cal.ref && cal.test ? "" : "disabled"}>Show on both</button> <label class="chk"><input type="checkbox" data-cal="live" ${cal.live ? "checked" : ""}> Update as I tune</label></div>
+      </div>`;
+  },
+  _fxDirty() { return !!this._fxdraft && JSON.stringify(this._fxdraft) !== this._fxbase; },
+  _fxSync() { const b = this._root?.querySelector('[data-act="x-save"]'); if (b) { const dirty = this._fxDirty(); b.className = `btn save ${dirty ? "accent" : "saved"}`; b.disabled = !dirty; b.textContent = dirty ? "Save" : "Saved"; } },
+  _fxInput(t) {
+    const d = this._fxdraft; if (!d) return;
+    if (t.dataset.xm) { if (t.dataset.xm === "name") d.name = t.value; else d.match[t.dataset.xm] = t.value; }
+    else if (t.dataset.xp) {
+      const k = t.dataset.xp;
+      if (t.type === "checkbox") { if (t.checked) d.props[k] = true; else delete d.props[k]; }
+      else if (k === "white") { if (t.value) d.props.white = t.value; else delete d.props.white; }
+      else if (t.value === "") delete d.props[k];
+      else d.props[k] = Number(t.value);
+      if (t.type === "range") { const sp = t.nextElementSibling; if (sp) sp.textContent = Number(t.value).toFixed(2); if (Number(t.value) === 1) delete d.props[k]; if (this._cal?.live) this._calShowSoon(); }
+      else if (this._cal?.live && /^(kelvin_|brightness_floor)/.test(k)) this._calShowSoon();
+    } else if (t.dataset.cal) {
+      this._cal ||= {};
+      const k = t.dataset.cal;
+      this._cal[k] = t.type === "checkbox" ? t.checked : t.value;
+      if (k === "c") this._cal.k = "";
+      if (k === "ref" || k === "test") { this._render(); return; }
+      if (this._cal.live) this._calShowSoon();
+    }
+    this._fxSync();
+  },
+  _calShowSoon() { clearTimeout(this._calT); this._calT = setTimeout(() => this._calShow(), 250); },
+  _calShow() {
+    const c = this._cal || {}; if (!c.ref || !c.test) return;
+    const bri = Math.round(Math.max(1, Math.min(100, Number(c.b) || 60)) * 2.55);
+    const value = c.k ? { brightness: bri, color_mode: "color_temp", color_temp_kelvin: Number(c.k) } : { brightness: bri, color_mode: "rgb", rgb_color: hexRgb(c.c || "#ffffff") || [255, 255, 255] };
+    const props = { [c.test]: this._fxdraft.props };
+    this._hass.callWS({ type: `${DOMAIN}/fixtures/preview`, lights: [...new Set([c.ref, c.test])], value, props }).catch((err) => { this._msg = { err: true, text: err?.message || String(err) }; this._render(); });
+  },
+  async _fxClick(act, b) {
+    const id = b.dataset.group, ps = this._state.fixture_profiles || [];
+    if (act === "x-new") { this._fxdraft = { id: null, name: "New profile", match: { manufacturer: "", model: "", device_type: "" }, props: {} }; this._fxbase = ""; this._cal = {}; this._render(); return; }
+    if (act === "x-edit") { const p = ps.find((x) => x.id === id); this._fxdraft = clone({ id: p.id, name: p.name, match: { manufacturer: "", model: "", device_type: "", ...(p.match || {}) }, props: p.props || {} }); this._fxbase = JSON.stringify(this._fxdraft); this._cal = {}; this._render(); return; }
+    if (act === "x-cancel") { if (this._fxDirty() && this._fxbase && !confirm("Discard your changes to this profile?")) return; this._fxdraft = null; this._render(); return; }
+    if (act === "x-save") {
+      const d = this._fxdraft;
+      try { const r = await this._hass.callWS({ type: `${DOMAIN}/fixtures/save`, profile: { ...(d.id ? { id: d.id } : {}), name: d.name, match: d.match, props: d.props } }); this._state = r; d.id = r.saved_profile; this._fxbase = JSON.stringify(d); this._msg = null; }
+      catch (err) { this._msg = { err: true, text: err?.message || String(err) }; }
+      this._render(); return;
+    }
+    if (act === "x-cal") { this._calShow(); return; }
+    if (act === "x-delete") { if (confirm(`Delete the Fixture Profile "${b.dataset.name}"? Its lights go back to the defaults (or another matching profile); their own settings stay.`)) this._send({ type: "fixtures/delete", data: { profile: id } }); return; }
+    const ids = ps.map((p) => p.id), i = ids.indexOf(id);
+    if (act === "x-up" && i > 0) { [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]]; this._send({ type: "fixtures/order", data: { ids } }); return; }
+    if (act === "x-down" && i >= 0 && i < ids.length - 1) { [ids[i + 1], ids[i]] = [ids[i], ids[i + 1]]; this._send({ type: "fixtures/order", data: { ids } }); return; }
+    if (act === "x-export") { this._dialog("Export Fixture Profiles", JSON.stringify({ type: "color_light_manager.fixture_profiles", version: 1, profiles: ps.map(({ lights, ...p }) => p) }, null, 2), { note: "Use Import on another Home Assistant." }); return; }
+    if (act === "x-import") {
+      const text = await this._dialog("Import Fixture Profiles", "", { importing: true, note: "Paste profiles as exported. One with the id of a profile you have replaces it." });
+      if (!text?.trim()) return;
+      let list; try { const j = JSON.parse(text); list = Array.isArray(j) ? j : j.profiles || (j.name ? [j] : null); if (!list?.length) throw new Error("no profiles in it"); }
+      catch (err) { this._msg = { err: true, text: `Not imported: ${err.message || err}` }; this._render(); return; }
+      let n = 0; for (const p of list) { try { await this._hass.callWS({ type: `${DOMAIN}/fixtures/save`, profile: p }); n++; } catch (_) { /* */ } }
+      this._msg = { text: `Imported ${n} profile${n === 1 ? "" : "s"}.` }; this._reload();
+    }
+  },
+
+  _renderLightList(st) {
+    const info = st.light_info || {}, ps = st.fixture_profiles || [], last = st.last_colors || {};
+    const pname = (id) => (ps.find((p) => p.id === id) || {}).name || id;
+    const q = (this._lq || "").toLowerCase().split(/\s+/).filter(Boolean);
+    const chips = this._lchips ||= new Set();
+    const all = Object.keys(info).sort((a, b) => info[a].name.localeCompare(info[b].name));
+    const areas = [...new Set(all.map((e) => info[e].area).filter(Boolean))].sort();
+    const labels = [...new Set(all.flatMap((e) => info[e].labels || []))].sort();
+    const selA = areas.filter((a) => chips.has(`a:${a}`)), selL = labels.filter((l) => chips.has(`l:${l}`));
+    const shown = all.filter((e) => {
+      const x = info[e];
+      if (selA.length && !selA.includes(x.area)) return false;
+      if (selL.length && !selL.some((l) => (x.labels || []).includes(l))) return false;
+      return q.every((w) => `${e} ${x.name} ${x.manufacturer} ${x.model}`.toLowerCase().includes(w));
+    });
+    const chip = (k, label) => `<button class="fchip ${chips.has(k) ? "on" : ""}" data-act="l-chip" data-v="${esc(k)}">${esc(label)}</button>`;
+    const rows = shown.slice(0, 200).map((e) => {
+      const x = info[e], o = x.overrides || {}, eff = x.effective || {}, lc = last[e];
+      const prof = x.profile ? ps.find((p) => p.id === x.profile) : null, pp = (prof && prof.props) || {};
+      const whiteFrom = o.white !== undefined ? "" : pp.white ? ` (${pp.white}, from ${esc(prof.name)})` : " (Kelvin)";
+      const effFrom = o.effect_separate !== undefined ? "" : pp.effect_separate ? ` (separately, from ${esc(prof.name)})` : " (together)";
+      return `<div class="lrow3">
+        <span class="sw big" style="background:${lc ? targetCss(lc) : "transparent"}" title="${lc ? `Last colour, ${esc(day(lc.at))} ${esc(time(lc.at))}` : "No colour seen yet"}"></span>
+        <div class="linfo"><div>${esc(x.name)}</div><code>${esc(e)}</code>
+          <div class="chips">${x.device_type ? `<span class="tchip">${esc(x.device_type)}</span>` : ""}${x.area ? `<span class="tchip area">${esc(x.area)}</span>` : ""}
+            ${prof ? `<span class="tchip prof" title="${x.profile_how === "rule" ? "By its rule" : "Picked for this light"}">${esc(prof.name)}${x.profile_how === "chosen" ? " ✎" : ""}</span>` : ""}
+            ${x.manufacturer || x.model ? `<span class="muted small">${esc([x.manufacturer, x.model].filter(Boolean).join(" · "))}</span>` : ""}</div></div>
+        <div class="lctl"><label class="nums">Profile <select data-lp="${esc(e)}"><option value="" ${x.profile_how !== "chosen" && x.profile_how !== "none" ? "selected" : ""}>Auto${x.profile_how === "rule" ? ` (${esc(pname(x.profile))})` : " (none matches)"}</option>
+          ${ps.map((p) => `<option value="${esc(p.id)}" ${x.profile_how === "chosen" && x.profile === p.id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}<option value="none" ${x.profile_how === "none" ? "selected" : ""}>None</option></select></label>
+        <label class="nums" title="How this light's controller wants a white sent">White as <select data-lo="white" data-e="${esc(e)}"><option value="" ${o.white === undefined ? "selected" : ""}>Default${whiteFrom}</option>
+          ${WHITE_FORMATS.map(([v, l]) => [v || "kelvin", v ? l : "Kelvin"]).map(([v, l]) => `<option value="${v}" ${o.white === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+        <label class="nums" title="An effect in its own command, after the colour">Effect <select data-lo="effect_separate" data-e="${esc(e)}"><option value="" ${o.effect_separate === undefined ? "selected" : ""}>Default${effFrom}</option>
+          <option value="1" ${o.effect_separate === true ? "selected" : ""}>Separately</option><option value="0" ${o.effect_separate === false ? "selected" : ""}>Together</option></select></label></div>
+      </div>`;
+    }).join("");
+    const set = Object.values(info).filter((x) => Object.keys(x.overrides || {}).length).length;
+    return this._fold("lights", "Lights", `
+        <div class="pad0"><input data-lf="q" value="${esc(this._lq || "")}" placeholder="Search lights, manufacturers, models"></div>
+        ${areas.length ? `<div class="chiprow pad0"><span class="muted">Areas</span>${areas.map((a) => chip(`a:${a}`, a)).join("")}</div>` : ""}
+        ${labels.length ? `<div class="chiprow pad0"><span class="muted">Labels</span>${labels.map((l) => chip(`l:${l}`, l)).join("")}</div>` : ""}
+        ${chips.size ? `<div class="pad0"><button class="btn small" data-act="l-chips-clear">Clear the filters</button> <span class="muted">${shown.length} of ${all.length} lights</span></div>` : ""}
+        <div class="rowsbox">${rows || `<div class="pad muted">No lights match.</div>`}${shown.length > 200 ? `<div class="pad muted">${shown.length - 200} more: search or pick an area to narrow.</div>` : ""}</div>`,
+      { intro: `Each light's Fixture Profile and how it's driven, used for everything this integration sends (scenes, the card, automations and voice
+        through its actions). "Default" takes the light's profile (or the plain default, Kelvin and the effect together); a setting here is this light's own.
+        The swatch is its last colour, the same on every device.`, extra: `<span class="muted cnt">${all.length}${set ? ` · ${set} with their own settings` : ""}</span>` });
+  },
+  _lightOverride(t) {
+    const k = t.dataset.lo, e = t.dataset.e;
+    const v = k === "white" ? (t.value || null) : t.value === "" ? null : t.value === "1";
+    this._send({ type: "lights/override", data: { lights: [e], patch: { [k]: v } } });
+  },
+  _lightProfile(t) { this._send({ type: "fixtures/assign", data: { lights: [t.dataset.lp], profile: t.value || null } }); },
 
   // ---------------------------------------------------------------- Card Designs
   // A card design is a Color Light & Scene Card's whole layout and settings; dashboard cards point at one
@@ -1326,13 +1524,6 @@ Object.assign(ColorLightManagerPanel.prototype, {
     this._lq = t.value;
     clearTimeout(this._lqT);
     this._lqT = setTimeout(() => { this._render(); const i = this._root.querySelector('[data-lf="q"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 200);
-  },
-
-  _lightsMethod(t) {
-    const e = t.dataset.e, m = (this._state.methods || {})[e] || {};
-    const white = t.dataset.lm === "white" ? t.value || null : m.white || null;
-    const effect = t.dataset.lm === "effect" ? t.checked : !!m.effect_separate;
-    this._send({ type: "lights/method", data: { light: e, white, effect_separate: effect } });
   },
 
   _favRename(t) { this._send({ type: "favorites/update", data: { favorite: t.dataset.fn, patch: { name: t.value } } }); },

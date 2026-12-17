@@ -14,14 +14,14 @@
 // Based on Color Light & Scene Manager Card v2026.11.27.294 (Ltek/color-light-manager-card); config
 // keys unchanged, so a card's YAML moves over by changing its type.
 //
-// Version: v2026.12.17.18
+// Version: v2026.12.17.19
 //
 // Author:  LTek
 // Source:  https://github.com/Ltek/color-light-scene-manager
 //
 // ============================================================================
 
-const BUILD_NUMBER = 'v2026.12.17.18';
+const BUILD_NUMBER = 'v2026.12.17.19';
 const CARD_NAME = 'Color Light & Scene Card';
 const CARD_TAG = 'color-light-scene-card';
 const LOG_PREFIX = '[ColorLightSceneCard]';
@@ -3791,6 +3791,13 @@ class ColorLightManagerCard extends HTMLElement {
       });
       return;
     }
+    // Any other lights: through the integration too, so each gets its Fixture Profile.
+    if (service === 'turn_on' && data && Object.keys(data).length && CLM_LINK.state && CLM_LINK.state.ready) {
+      this._hass.callService(CLM_DOMAIN, 'turn_on', { lights: targets, ...data }).catch(e => {
+        console.warn(LOG_PREFIX, 'color_light_manager.turn_on failed', e);
+      });
+      return;
+    }
     this._hass.callService('light', service, { entity_id: targets, ...data }).catch(e => {
       console.warn(LOG_PREFIX, 'service call failed', e);
     });
@@ -3987,7 +3994,8 @@ class ColorLightManagerCard extends HTMLElement {
   _sendMethodsFor(entityId) {
     // Per light: the integration's Send Method (Lights tab of its page); the card's own defaults
     // otherwise. Through the Scene Group the integration applies them itself (send plain values).
-    if (this._viaSceneGroup([entityId])) return { temperature_output_format: 'kelvin', effect_separate_call: false };
+    // The integration sends each light as its Fixture Profile says: send plain values to it.
+    if (this._viaSceneGroup([entityId]) || (CLM_LINK.state && CLM_LINK.state.ready)) return { temperature_output_format: 'kelvin', effect_separate_call: false };
     return CLM_LINK.method(entityId) || { temperature_output_format: 'kelvin', effect_separate_call: false };
   }
   // Groups target ids by their resolved send methods, so a single press can send the correct

@@ -41,8 +41,12 @@ def white_data(kelvin: float, fmt: str, warm: float = 2000, cool: float = 6500) 
 
 
 def turn_on_data(target: Mapping[str, Any], method: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """light.turn_on data (without the entity) for a scene target: brightness, then its colour or white."""
+    """light.turn_on data (without the entity) for a scene target: brightness, then its colour or white, as the
+    light's Fixture Profile wants them (fixtures.adjust: white range and offset, brightness floor, colour gains)."""
+    from .fixtures import adjust, adjust_after_white  # noqa: PLC0415
+
     method = method or {}
+    target = adjust(target, method)
     out: dict[str, Any] = {}
     if target.get("brightness") is not None:
         out["brightness"] = int(target["brightness"])
@@ -52,7 +56,7 @@ def turn_on_data(target: Mapping[str, Any], method: Mapping[str, Any] | None = N
         k = 1_000_000 / float(target["color_temp"])
     colours = [a for a in COLOUR_ATTRS if target.get(a) is not None]
     if k is not None and (mode in ("", "color_temp") or not colours):
-        out.update(white_data(k, method.get("white", "kelvin")))
+        out.update(adjust_after_white(white_data(k, method.get("white", "kelvin")), method, True))
     elif colours:
         attr = MODE_ATTR.get(mode) if MODE_ATTR.get(mode) in colours else colours[0]
         out[attr] = list(target[attr])
@@ -74,11 +78,11 @@ async def async_apply_targets(
     for eid, target in targets.items():
         if not eid.startswith("light."):
             continue
-        extra = {"transition": transition} if transition is not None else {}
+        method = methods.get(eid) or {}
+        extra = {"transition": transition} if transition is not None and not method.get("no_transition") else {}
         if str(target.get("state", "on")) == "off":
             calls.append(hass.services.async_call("light", "turn_off", {ATTR_ENTITY_ID: eid, **extra}, blocking=True))
             continue
-        method = methods.get(eid) or {}
         data = turn_on_data(target, method)
         effect = data.pop("effect", None) if method.get("effect_separate") else None
 

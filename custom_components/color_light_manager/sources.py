@@ -76,6 +76,14 @@ class ScenesYamlSource:
             return self._by_id[str(cid)]
         return None
 
+    def observed(self, scene: str) -> bool:
+        """True when the targets are what the lights reported (learned), not what the scene asks for."""
+        built = self._built_fn() if self._built_fn else None
+        if built is not None and built.targets(scene) is not None:
+            return False
+        rec = self._recordings_fn().get(scene)
+        return bool(rec and rec.get("targets"))
+
     async def async_apply(self, scene: str, transition: float | None = None) -> None:
         data: dict[str, Any] = {"entity_id": scene}
         if transition is not None:

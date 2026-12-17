@@ -1,5 +1,26 @@
 # Changelog
 
+## v2026.12.17.19
+
+- **Fixture Profiles** (Lights tab): how a kind of controller wants to be driven, set once for every light of that
+  kind: how a white is sent, the effect in its own command, its white range, the lowest level it lights at, no
+  transition, and colour tuning (white shift and red / green / blue gains). A light gets the first profile whose rule
+  matches its device (manufacturer, model number, device type), or one picked for it; a light can still change single
+  settings, and a setting equal to its profile's isn't kept, so later changes to the profile reach it. Profiles can be
+  reordered (the first matching rule wins), exported and imported.
+  - **Built in: Gledopto RGB+CCT (pro)**, matched on the model "Zigbee LED Controller RGB+CCT (pro)": white as xy,
+    effect separately.
+  - **Calibrate**: a colour or white on a reference light and on one of the profile's lights, with the tuning being
+    edited, without saving (optionally updated as you tune).
+  - Everything the integration sends uses them (scenes, Off, the card, `color_light_manager.turn_on`, automations), and
+    the Scene Groups' matching compares a scene's values as the light was sent them, so a tuned light still matches.
+- **Lights** (was Send Methods): collapsible, with area and label chips (only the ones the lights use), search, and
+  per light its device type, area and profile as chips, its profile (Auto / a profile / None), and white and effect
+  showing "Default (xy, from Gledopto RGB+CCT (pro))" until the light has its own setting.
+- `color_light_manager.turn_on` takes `lights` without a `group` (each with its profile); the card sends every colour
+  through it, so lights outside a Scene Group get their profile too.
+- The Lights tab's sections are collapsible.
+
 ## v2026.12.17.18
 
 - **Card designs.** A Color Light & Scene Card's whole layout and settings (sections, buttons, looks, Scene Group)

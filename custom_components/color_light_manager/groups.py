@@ -287,6 +287,14 @@ class SceneGroup:
             return SceneResult(scene, False, False, ["can't be read: matched by \"last started\" only"])
         tol, policy = self._tol(), self.group.get("policy", TOLERANT)
         reasons, n = [], 0
+        # A scene's intended values reach a light through its Fixture Profile (adjust): compare against what the
+        # light was sent. Learned values are what the lights reported, so they're compared as they are.
+        observed = bool(getattr(self.manager.source, "observed", lambda _s: False)(scene))
+        methods = self.manager.methods_fn() if self.manager.methods_fn and not observed else {}
+        if methods:
+            from .fixtures import adjust  # noqa: PLC0415
+
+            targets = {e: (adjust(w, methods[e]) if isinstance(w, dict) and e in methods else w) for e, w in targets.items()}
         for eid, want in targets.items():
             st = self.hass.states.get(eid)
             if st is None or st.state in UNAVAILABLE:
@@ -466,16 +474,17 @@ class SceneGroupManager:
         import asyncio  # noqa: PLC0415
 
         from .apply import white_data  # noqa: PLC0415
+        from .fixtures import adjust, adjust_after_white  # noqa: PLC0415
 
         methods = self.methods_fn() if self.methods_fn else {}
-        k = data.get("color_temp_kelvin")
         batches: dict[str, tuple[dict[str, Any], list[str], Any]] = {}
         for eid in ids:
             m = methods.get(eid) or {}
-            d = dict(data)
+            d = adjust(data, m)   # its Fixture Profile: white range and offset, brightness floor, gains, transition
+            k = d.get("color_temp_kelvin")
             if k is not None and m.get("white", "kelvin") != "kelvin":
                 d.pop("color_temp_kelvin")
-                d.update(white_data(k, m["white"]))
+                d.update(adjust_after_white(white_data(k, m["white"]), m, True))
             effect = d.pop("effect", None) if m.get("effect_separate") and len(d) > 1 else None
             key = repr(sorted(d.items())) + repr(effect)
             batches.setdefault(key, (d, [], effect))[1].append(eid)

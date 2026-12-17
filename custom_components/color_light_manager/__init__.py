@@ -74,7 +74,8 @@ APPLY_SCHEMA = vol.Schema(
      vol.Optional("transition"): vol.All(vol.Coerce(float), vol.Range(min=0, max=300))}
 )
 OFF_SCHEMA = vol.Schema({GROUP: cv.string, vol.Optional("transition"): vol.All(vol.Coerce(float), vol.Range(min=0, max=300))})
-TURN_ON_SCHEMA = vol.Schema({GROUP: cv.string, vol.Optional("lights"): cv.entity_ids, **LIGHT_FIELDS})
+TURN_ON_SCHEMA = vol.All(vol.Schema({vol.Optional("group"): cv.string, vol.Optional("lights"): cv.entity_ids, **LIGHT_FIELDS}),
+                         cv.has_at_least_one_key("group", "lights"))
 REEVALUATE_SCHEMA = vol.Schema({vol.Optional("group"): cv.string})
 
 MEASURE_SCHEMA = vol.Schema(
@@ -139,7 +140,15 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     async def _turn_on(call: ServiceCall) -> None:
         data = {k: v for k, v in call.data.items() if k not in ("group", "lights")}
-        await _groups().group_for(call.data["group"]).async_turn_on(data, call.data.get("lights"))
+        if call.data.get("group"):
+            await _groups().group_for(call.data["group"]).async_turn_on(data, call.data.get("lights"))
+            return
+        from .cards import expand_lights  # noqa: PLC0415
+
+        m = _groups()  # any lights: each with its Fixture Profile
+        ids = expand_lights(hass, call.data["lights"], [])
+        if ids:
+            await m.async_lights_on(ids, data)
 
     async def _reevaluate(call: ServiceCall) -> None:
         m = _groups()
@@ -170,8 +179,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     z2m = Z2M(hass, entry.options.get(CONF_Z2M_BASE) or DEFAULT_BASE)
     await z2m.async_start()
     groups.z2m = z2m
-    groups.methods_fn = lambda: lights.methods
-    built = BuiltScenes(hass, lambda: groups.z2m, lambda: lights.methods)
+    groups.methods_fn = lights.effective
+    built = BuiltScenes(hass, lambda: groups.z2m, lights.effective)
     await built.async_load()
     hass.data[DATA_BUILT] = built
     entry.async_on_unload(z2m.stop)

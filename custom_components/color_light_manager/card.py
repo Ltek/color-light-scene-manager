@@ -47,7 +47,7 @@ def card_state(hass: HomeAssistant) -> dict[str, Any]:
     from .admin import DATA_ADMIN  # noqa: PLC0415
 
     data = hass.data.get(DATA_ADMIN, {})
-    lights, groups = data.get("lights"), data.get("groups")
+    lights, groups, designs = data.get("lights"), data.get("groups"), data.get("designs")
     reg = er.async_get(hass)
     out_groups = []
     if groups is not None:
@@ -66,6 +66,8 @@ def card_state(hass: HomeAssistant) -> dict[str, Any]:
         "methods": dict(lights.methods) if lights else {},
         "last_colors": dict(lights.last_colors) if lights else {},
         "favorites": list(lights.favorites) if lights else [],
+        # id -> {updated, name}: a card asks for its design again when `updated` changes
+        "designs": {i: {"updated": d["updated"], "name": d["name"]} for i, d in designs.designs.items()} if designs else {},
     }
 
 
@@ -73,6 +75,7 @@ def card_state(hass: HomeAssistant) -> dict[str, Any]:
 @callback
 def ws_card_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
     """The card's state now, then again whenever Send Methods, Favorites, last colours or the groups change."""
+    from .designs import SIGNAL_DESIGNS  # noqa: PLC0415
     from .groups import SIGNAL_GROUPS  # noqa: PLC0415
     from .lights import SIGNAL_LIGHTS  # noqa: PLC0415
 
@@ -81,7 +84,7 @@ def ws_card_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConne
         connection.send_message(websocket_api.event_message(msg["id"], card_state(hass)))
 
     unsubs = [async_dispatcher_connect(hass, SIGNAL_LIGHTS, _send), async_dispatcher_connect(hass, SIGNAL_GROUPS, _send),
-              async_dispatcher_connect(hass, SIGNAL_CARD_RELOADED, _send)]
+              async_dispatcher_connect(hass, SIGNAL_CARD_RELOADED, _send), async_dispatcher_connect(hass, SIGNAL_DESIGNS, _send)]
 
     @callback
     def _unsub() -> None:
@@ -131,8 +134,23 @@ async def _order(lt, msg):
     await lt.async_order_favorites(msg["ids"])
 
 
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/card/design", vol.Required("design"): str})
+@callback
+def ws_card_design(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """One design's config, for a card that points at it (any logged-in user)."""
+    from .admin import DATA_ADMIN  # noqa: PLC0415
+
+    designs = hass.data.get(DATA_ADMIN, {}).get("designs")
+    d = designs.designs.get(msg["design"]) if designs else None
+    if d is None:
+        connection.send_error(msg["id"], "not_found", f"No card design {msg['design']}")
+        return
+    connection.send_result(msg["id"], {"id": d["id"], "name": d["name"], "updated": d["updated"], "config": d["config"]})
+
+
 CARD_COMMANDS = [
     ws_card_subscribe,
+    ws_card_design,
     _fav_cmd("favorites/add", {vol.Optional("name", default=""): str, vol.Required("value"): dict}, _add),
     _fav_cmd("favorites/update", {vol.Required("favorite"): str, vol.Optional("patch"): dict}, _update),
     _fav_cmd("favorites/delete", {vol.Required("favorite"): str}, _delete),

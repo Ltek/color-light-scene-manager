@@ -194,7 +194,58 @@ async def _s_from_yaml(hass, msg):
                       "skipped": sorted(e for e in targets if not e.startswith("light."))}}
 
 
+def _designs(hass):
+    from .designs import get_designs  # noqa: PLC0415
+
+    return get_designs(hass)
+
+
+async def _d_cards(hass, msg):
+    return {"design_cards": await _designs(hass).async_cards()}
+
+
+async def _d_get(hass, msg):
+    return {"design": _designs(hass).get(msg["design"])}
+
+
+async def _d_save(hass, msg):
+    d = await _designs(hass).async_save(msg["design"])
+    return {"saved_design": d["id"], "design": d}
+
+
+async def _d_duplicate(hass, msg):
+    d = await _designs(hass).async_duplicate(msg["design"], msg.get("name"))
+    return {"saved_design": d["id"]}
+
+
+async def _d_rename(hass, msg):
+    await _designs(hass).async_rename(msg["design"], msg["name"])
+
+
+async def _d_delete(hass, msg):
+    await _designs(hass).async_delete(msg["design"])
+
+
+async def _d_import(hass, msg):
+    res = await _designs(hass).async_import_all()
+    return {"imported_designs": res, "design_cards": await _designs(hass).async_cards()}
+
+
+async def _d_move(hass, msg):
+    res = await _designs(hass).async_move(msg.get("url") or None, msg["path"], msg["print"])
+    return {"moved": res, "design_cards": await _designs(hass).async_cards()}
+
+
 BUILDER_COMMANDS = [
+    _cmd("designs/cards", {}, _d_cards),
+    _cmd("designs/get", {vol.Required("design"): str}, _d_get),
+    _cmd("designs/save", {vol.Required("design"): dict}, _d_save),
+    _cmd("designs/duplicate", {vol.Required("design"): str, vol.Optional("name"): str}, _d_duplicate),
+    _cmd("designs/rename", {vol.Required("design"): str, vol.Required("name"): str}, _d_rename),
+    _cmd("designs/delete", {vol.Required("design"): str}, _d_delete),
+    _cmd("designs/import", {}, _d_import),
+    _cmd("designs/move", {vol.Optional("url"): vol.Any(None, str), vol.Required("path"): list,
+                          vol.Required("print"): str}, _d_move),
     _cmd("migration/import_methods", {}, _m_import_methods),
     _cmd("scenes/from_yaml", {vol.Required("entity_id"): str}, _s_from_yaml),
     _cmd("migration/import_group", {vol.Required("helper"): str, vol.Optional("name"): str}, _m_import_group),
@@ -281,6 +332,7 @@ def state(hass: HomeAssistant) -> dict[str, Any]:
         ],
         "scenes_file": copies.options.get("scenes_file") or "scenes.yaml",
         "cards": cards_state(hass),
+        "designs": hass.data.get(DATA_ADMIN, {}).get("designs").summary() if hass.data.get(DATA_ADMIN, {}).get("designs") else [],
         "ha_scenes": ha_scenes(hass),
     }
 
@@ -435,13 +487,14 @@ async def ws_group_act(hass: HomeAssistant, connection: websocket_api.ActiveConn
 
 
 async def async_setup_admin(hass: HomeAssistant, jobs: Jobs, groups: SceneGroupManager, built=None,
-                            lights=None) -> None:
+                            lights=None, designs=None) -> None:
     """Register the commands, the page file and the panel (the commands and files once)."""
     data = hass.data.setdefault(DATA_ADMIN, {})
     data["jobs"] = jobs
     data["groups"] = groups
     data["built"] = built
     data["lights"] = lights
+    data["designs"] = designs
     if not data.get("commands"):
         for command in (ws_state, ws_run, ws_verdict, ws_clear, ws_copies_remove, ws_group_save, ws_group_import, ws_group_delete, ws_group_act,
                         *BUILDER_COMMANDS):
@@ -484,6 +537,7 @@ def async_remove_admin(hass: HomeAssistant) -> None:
     data.pop("groups", None)
     data.pop("built", None)
     data.pop("lights", None)
+    data.pop("designs", None)
     jobs: Jobs | None = data.pop("jobs", None)
     if jobs is not None:
         jobs.cancel()

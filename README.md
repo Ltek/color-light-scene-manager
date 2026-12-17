@@ -69,6 +69,26 @@ integration decides:
   gets its Send Method. Lights outside a group get a plain `light.turn_on`, with their Send Method too.
 - **Last colours and Favorites** come from the integration: the same on every device.
 
+**Card designs.** A card's whole layout and settings can be kept by the integration (page → **Card Designs**), and the
+dashboard card only points at it:
+
+```yaml
+type: custom:color-light-scene-card
+design: theater
+# for this dashboard only (each optional):
+scale: 1.2            # the whole card
+text_scale: 1.1       # names, labels and values
+icon_scale: 1         # icons
+start_collapsed: true
+title: Theater
+icon: mdi:theater
+```
+
+The same design can be on several dashboards; edit it once in the designer (the real card as its preview) and every
+card that shows it changes. **Import all cards** makes a design of every card on your dashboards (cards that differ
+only in the settings above share one); **Move to the integration** backs up that dashboard to
+`color_light_manager_backups/` and replaces the card by its pointer. Designs can be duplicated, exported and imported.
+
 The old card's YAML moves over with its looks and layout: change `type:` to `custom:color-light-scene-card`, add
 `scene_group:`, and drop the buttons' Scene Selects for that group's helper. `tools/convert_card.py` does it.
 Both cards can be on the same dashboard while you move over.

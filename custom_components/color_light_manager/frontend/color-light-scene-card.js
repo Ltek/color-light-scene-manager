@@ -14,14 +14,14 @@
 // Based on Color Light & Scene Manager Card v2026.11.27.294 (Ltek/color-light-manager-card); config
 // keys unchanged, so a card's YAML moves over by changing its type.
 //
-// Version: v2026.12.17.17
+// Version: v2026.12.17.18
 //
 // Author:  LTek
 // Source:  https://github.com/Ltek/color-light-scene-manager
 //
 // ============================================================================
 
-const BUILD_NUMBER = 'v2026.12.17.17';
+const BUILD_NUMBER = 'v2026.12.17.18';
 const CARD_NAME = 'Color Light & Scene Card';
 const CARD_TAG = 'color-light-scene-card';
 const LOG_PREFIX = '[ColorLightSceneCard]';
@@ -196,12 +196,41 @@ const CLM_LINK = {
       if (hex) LAST_LIGHT_COLORS[id] = hex;
     });
     favoritesService.setFromIntegration(this.state.favorites);
+    this._refreshDesigns();
     if (this.state.ready && !this._importedLocal) { this._importedLocal = true; this._importLocalFavorites(); }
     const same = (k) => prev && JSON.stringify(prev[k]) === JSON.stringify(this.state[k]);
-    const what = (!prev || !same('groups') || !same('methods') || prev.ready !== this.state.ready) ? 'all' : 'colors';
+    const what = (!prev || !same('groups') || !same('methods') || !same('designs') || prev.ready !== this.state.ready) ? 'all' : 'colors';
     this._listeners.forEach(cb => { try { cb(what); } catch (e) {} });
   },
   subscribe(cb) { this._listeners.add(cb); return () => this._listeners.delete(cb); },
+  // ---- card designs (the card's layout and settings, kept by the integration)
+  // In memory and in this browser (localStorage), so a card draws at once on the next load; asked for again
+  // whenever the integration says the design changed.
+  _designs: {},
+  _wanted: new Set(),
+  _asking: new Set(),
+  design(id) {
+    if (!id) return null;
+    if (!this._designs[id]) { try { const c = JSON.parse(safeGetItem(`clsc_design:${id}`) || 'null'); if (c && c.config) this._designs[id] = c; } catch (e) { /* */ } }
+    return this._designs[id] || null;
+  },
+  // 'missing' when the integration has answered and has no such design; null while it isn't known yet.
+  designMissing(id) { const ds = this.state && this.state.designs; return !!(ds && this.state.ready && !ds[id]); },
+  want(id, hass) { if (!id) return; this._wanted.add(id); this._refreshDesigns(hass); },
+  _refreshDesigns(hass) {
+    const h = hass || favoritesService._hass, ds = (this.state && this.state.designs) || null;
+    if (!h || typeof h.callWS !== 'function' || !ds) return;
+    for (const id of this._wanted) {
+      const have = this.design(id), now = ds[id];
+      if (!now || (have && have.updated === now.updated) || this._asking.has(id)) continue;
+      this._asking.add(id);
+      h.callWS({ type: `${CLM_DOMAIN}/card/design`, design: id }).then((d) => {
+        this._designs[id] = d; safeSetItem(`clsc_design:${id}`, JSON.stringify(d));
+        this._listeners.forEach(cb => { try { cb('design'); } catch (e) {} });
+      }).catch((e) => console.warn(LOG_PREFIX, `design ${id} not loaded:`, formatWsError(e)))
+        .finally(() => this._asking.delete(id));
+    }
+  },
   // The old card kept Favorites in each browser (localStorage). Once per browser, add those to the integration's
   // (skipping any it already has: same name and value), then mark them as moved. The old card's copy is left.
   _importLocalFavorites() {
@@ -230,6 +259,30 @@ const CLM_LINK = {
     return { temperature_output_format: m.white || 'kelvin', effect_separate_call: !!m.effect_separate };
   },
 };
+
+// ============ CARD DESIGN POINTER ============
+// A dashboard card that points at a design: `design` plus the settings kept on the dashboard card.
+const POINTER_SETTINGS = ['scale', 'text_scale', 'icon_scale', 'start_collapsed', 'title', 'icon'];
+const TEXT_SIZE_KEYS = ['title_font_size', 'button_font_size', 'slider_font_size', 'area_font_size'];
+const SECTION_TEXT_KEYS = ['name_font_size', 'on_lights_only_font_size', 'label_font_size'];
+const ICON_SIZE_KEYS = ['icon_size', 'button_icon_size'];
+// The config a pointer card draws: the design's, with the dashboard card's settings on top.
+function mergePointer(design, ptr, stub) {
+  const cfg = JSON.parse(JSON.stringify((design && design.config) || {}));
+  cfg.type = ptr.type;
+  if (ptr.title !== undefined) cfg.title = ptr.title;
+  if (ptr.icon !== undefined) cfg.icon = ptr.icon;
+  if (ptr.scale !== undefined && Number(ptr.scale) > 0) cfg.scale = Number(ptr.scale);
+  if (ptr.start_collapsed !== undefined) { if (ptr.start_collapsed) cfg.card_collapsible = true; cfg.card_start_expanded = !ptr.start_collapsed; }
+  const t = Number(ptr.text_scale), ic = Number(ptr.icon_scale);
+  const mul = (o, k, f, base) => { const v = Number(o[k] !== undefined ? o[k] : base); if (v > 0) o[k] = Math.round(v * f * 10) / 10; };
+  if (t > 0 && t !== 1) {
+    TEXT_SIZE_KEYS.forEach(k => mul(cfg, k, t, stub[k]));
+    (cfg.sections || []).forEach(sec => SECTION_TEXT_KEYS.forEach(k => { if (sec[k] !== undefined) mul(sec, k, t); }));
+  }
+  if (ic > 0 && ic !== 1) ICON_SIZE_KEYS.forEach(k => { if (k === 'button_icon_size' && !Number(cfg[k])) return; mul(cfg, k, ic, stub[k]); });
+  return cfg;
+}
 
 // ============ COLOR MATH ============
 const ColorUtils = {
@@ -2937,7 +2990,12 @@ function renderPresetButtonHtml(look, preset, cfg, state, tempOutFmt, activeId, 
 
 // ============ LIVE CARD ============
 class ColorLightManagerCard extends HTMLElement {
-  static getStubConfig() {
+  static getStubConfig(hass) {
+    // From Home Assistant's card picker (it passes hass): a new card points at a design (the first one, if any).
+    if (hass && hass.states) {
+      const ds = (CLM_LINK.state && CLM_LINK.state.designs) || {};
+      return { design: Object.keys(ds).sort((a, b) => String(ds[a].name).localeCompare(String(ds[b].name)))[0] || '' };
+    }
     return {
       title: 'Light Color',
       show_title: true,   // show the card title text
@@ -3234,6 +3292,29 @@ class ColorLightManagerCard extends HTMLElement {
 
   setConfig(config) {
     if (!config) throw new Error('Invalid configuration');
+    if (config.design !== undefined) {
+      // A pointer: draw the integration's design, with this dashboard card's settings on top.
+      this._ptr = config;
+      CLM_LINK.want(config.design, this._hass);
+      return this._applyPointer();
+    }
+    this._ptr = null;
+    this._designWait = null;
+    return this._applyConfig(config);
+  }
+  _applyPointer() {
+    const ptr = this._ptr, d = CLM_LINK.design(ptr.design);
+    if (!d) {
+      this._designWait = CLM_LINK.designMissing(ptr.design) ? 'missing' : 'loading';
+      this._config = { ...ColorLightManagerCard.getStubConfig(), presets: [], sections: [] };
+      if (this._rendered) this.renderCard();
+      return;
+    }
+    this._designWait = null;
+    this._ptrRev = d.updated;
+    return this._applyConfig(mergePointer(d, ptr, ColorLightManagerCard.getStubConfig()));
+  }
+  _applyConfig(config) {
     // Skip re-render when the incoming config is byte-identical to what we already have (HA can
     // re-push the same config; the editor also round-trips it). Avoids needless preview rebuilds.
     const nextRaw = JSON.stringify(config);
@@ -3452,6 +3533,10 @@ class ColorLightManagerCard extends HTMLElement {
 
   connectedCallback() {
     if (!this._clmChanged) this._clmChanged = (what) => {
+      if (this._ptr) {
+        const d = CLM_LINK.design(this._ptr.design);
+        if (d ? d.updated !== this._ptrRev || this._designWait : (CLM_LINK.designMissing(this._ptr.design) && this._designWait !== 'missing')) { this._applyPointer(); return; }
+      }
       if (!this._rendered) return;
       if (what === 'all') this._scheduleRender(); else this.updateStates();
     };
@@ -3517,6 +3602,7 @@ class ColorLightManagerCard extends HTMLElement {
     return inGroup && g.lights.length ? { group: g.entity, lights: ids } : null;
   }
   static getConfigElement() { return document.createElement(`${CARD_TAG}-editor`); }
+  static getStubConfigPointer() { return { design: '' }; }
 
   _entityIds() {
     const cfg = this._config || {};
@@ -4436,6 +4522,13 @@ class ColorLightManagerCard extends HTMLElement {
 
   renderCard() {
     if (!this._config) return;
+    if (this._designWait && !this._clmMissing) {
+      const id = escapeHtml(this._ptr && this._ptr.design);
+      this.innerHTML = `<ha-card><div style="padding:16px;line-height:1.45;">${this._designWait === 'missing'
+        ? `<div style="font-weight:600;margin-bottom:6px;">Card design not found</div><div>There's no design <code>${id}</code> in Color Light &amp; Scene Manager. Pick another in this card's editor, or make it on the integration's page (Designs).</div>`
+        : `<div style="opacity:.7">Loading the card design <code>${id}</code>…</div>`}</div></ha-card>`;
+      return;
+    }
     if (this._clmMissing) {
       this.innerHTML = `<ha-card><div style="padding:16px;line-height:1.45;">
         <div style="font-weight:600;margin-bottom:6px;">Color Light &amp; Scene Card</div>
@@ -7008,12 +7101,15 @@ class ColorLightManagerCardEditor extends HTMLElement {
     if (!this._favUnsub) this._favUnsub = favoritesService.subscribe(() => { if (this._openSection === 'favorites') this._render(); });
   }
   disconnectedCallback() {
+    if (this._ptrUnsub) { this._ptrUnsub(); this._ptrUnsub = null; }
     if (this._favUnsub) { this._favUnsub(); this._favUnsub = null; }
     _offLibListeners(this._libChanged);
     _offLibListeners(this._btnLibChanged);
   }
 
   setConfig(config) {
+    if (config && config.design !== undefined && !this._inDesigner) { this._ptrCfg = { ...config }; this._renderPointer(); return; }
+    this._ptrCfg = null;
     this._config = { ...ColorLightManagerCard.getStubConfig(), ...config };
     this._config.presets = dedupePresetIds(this._config.presets);
     if (this._skipNextRender) { this._skipNextRender = false; return; }
@@ -7022,6 +7118,13 @@ class ColorLightManagerCardEditor extends HTMLElement {
   }
   set hass(hass) {
     this._hass = hass;
+    if (this._ptrCfg) {
+      // A pointer card's editor: only the design list matters (redrawn when it changes, not on every update).
+      CLM_LINK.ensure(hass);
+      if (!this._ptrUnsub) this._ptrUnsub = CLM_LINK.subscribe(() => { if (this._ptrCfg) this._pointerMaybeRedraw(); });
+      this._pointerMaybeRedraw();
+      return;
+    }
     // The editor always loads the shared Fixture Profile Library so the manager + preset
     // profile picker reflect it live (re-render on updates), regardless of any ref existing.
     // One stable listener per editor, reused on every hass update (see the card's set hass for why a
@@ -7545,6 +7648,61 @@ class ColorLightManagerCardEditor extends HTMLElement {
     return removed;
   }
 
+  // The editor of a dashboard card that points at a design: the design and this dashboard's settings. The design
+  // itself is edited on the integration's page.
+  _pointerMaybeRedraw() {
+    const key = JSON.stringify(Object.entries((CLM_LINK.state && CLM_LINK.state.designs) || {}).map(([k, v]) => [k, v.name])) + !!(CLM_LINK.state && CLM_LINK.state.ready);
+    if (key === this._ptrKey && this.querySelector('.cpp')) return;
+    if (this.contains(document.activeElement) && this.querySelector('.cpp')) return;   // don't redraw while typing
+    this._renderPointer();
+  }
+  _renderPointer() {
+    const c = this._ptrCfg || {};
+    this._ptrKey = JSON.stringify(Object.entries((CLM_LINK.state && CLM_LINK.state.designs) || {}).map(([k, v]) => [k, v.name])) + !!(CLM_LINK.state && CLM_LINK.state.ready);
+    const st = CLM_LINK.state || {}, ds = st.designs || {};
+    const ids = Object.keys(ds).sort((a, b) => String(ds[a].name).localeCompare(String(ds[b].name)));
+    const num = (k, step, ph) => `<input type="number" step="${step}" min="0.3" max="3" data-pk="${k}" value="${c[k] !== undefined ? escapeHtml(c[k]) : ''}" placeholder="${ph}">`;
+    const txt = (k, ph) => `<input type="text" data-pk="${k}" value="${c[k] !== undefined ? escapeHtml(c[k]) : ''}" placeholder="${ph}">`;
+    const sc = c.start_collapsed === undefined ? '' : c.start_collapsed ? 'collapsed' : 'expanded';
+    const known = c.design && ds[c.design];
+    this.innerHTML = `<style>
+      .cpp { display:flex; flex-direction:column; gap:10px; padding:4px 0; }
+      .cpp .row { display:grid; grid-template-columns: 130px 1fr; align-items:center; gap:8px; }
+      .cpp input, .cpp select { font:inherit; padding:6px 8px; border-radius:6px; border:1px solid var(--divider-color,#444); background:var(--card-background-color,#1c1c1c); color:var(--primary-text-color); width:100%; box-sizing:border-box; }
+      .cpp .hint { font-size:12.5px; color:var(--secondary-text-color); line-height:1.45; }
+      .cpp .sub { font-weight:600; margin-top:6px; }
+      .cpp a.btn { display:inline-block; padding:6px 12px; border-radius:6px; border:1px solid var(--primary-color); color:var(--primary-color); text-decoration:none; }
+      .cpce-epicks { display:flex; flex-direction:column; gap:2px; margin:4px 0 8px; max-height:260px; overflow-y:auto; border:1px solid var(--divider-color,#444); border-radius:8px; padding:2px; }
+      .cpce-epicks .hit { display:flex; flex-direction:column; align-items:flex-start; gap:1px; text-align:left; padding:6px 8px; border:none; border-radius:6px; background:none; color:var(--primary-text-color); cursor:pointer; font:inherit; }
+      .cpce-epicks .hit span { font-size:.85em; color:var(--secondary-text-color); }
+    </style><div class="cpp">
+      <div class="hint">This card shows a <b>card design</b> kept by Color Light &amp; Scene Manager. Its buttons, sections and looks are
+        edited on the integration's page; every card that shows the same design changes with it. Below: only what this dashboard changes.</div>
+      <div class="row"><label>Card design</label><div><input type="text" id="cpp-design" list="cpp-designs" data-clm-pick="1" value="${escapeHtml(c.design || '')}" placeholder="Pick a design">
+        <datalist id="cpp-designs">${ids.map(i => `<option value="${escapeHtml(i)}">${escapeHtml(ds[i].name)}</option>`).join('')}</datalist></div></div>
+      ${c.design && st.ready && !known ? `<div class="hint" style="color:var(--warning-color,#ff9800)">There's no design <code>${escapeHtml(c.design)}</code>.</div>` : ''}
+      <div>${known ? `<a class="btn" href="/color-light-manager?tab=designs&design=${encodeURIComponent(c.design)}" target="_top">Edit “${escapeHtml(ds[c.design].name)}” in the designer</a>` : `<a class="btn" href="/color-light-manager?tab=designs" target="_top">Open the designer</a>`}</div>
+      <div class="sub">This dashboard</div>
+      <div class="hint">Leave a field blank to use the design's own.</div>
+      <div class="row"><label>Card size</label>${num('scale', '0.05', '1 (the design\'s)')}</div>
+      <div class="row"><label>Text size</label>${num('text_scale', '0.05', '1')}</div>
+      <div class="row"><label>Icon size</label>${num('icon_scale', '0.05', '1')}</div>
+      <div class="row"><label>Starts</label><select data-pk="start_collapsed"><option value="" ${sc === '' ? 'selected' : ''}>As the design</option><option value="expanded" ${sc === 'expanded' ? 'selected' : ''}>Expanded</option><option value="collapsed" ${sc === 'collapsed' ? 'selected' : ''}>Collapsed</option></select></div>
+      <div class="row"><label>Title</label>${txt('title', 'The design\'s title')}</div>
+      <div class="row"><label>Icon</label>${txt('icon', 'mdi:…')}</div>
+    </div>`;
+    this._wireEntPick();
+    const fire = () => this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: { ...this._ptrCfg } }, bubbles: true, composed: true }));
+    const dEl = this.querySelector('#cpp-design');
+    dEl.addEventListener('change', () => { const v = dEl.value.trim(); if (v && !ds[v]) return; this._ptrCfg.design = v; fire(); this._renderPointer(); });
+    this.querySelectorAll('[data-pk]').forEach(el => el.addEventListener('change', () => {
+      const k = el.dataset.pk, v = el.value.trim();
+      if (k === 'start_collapsed') { if (!v) delete this._ptrCfg[k]; else this._ptrCfg[k] = v === 'collapsed'; }
+      else if (['scale', 'text_scale', 'icon_scale'].includes(k)) { const n = Number(v); if (!v || !(n > 0)) delete this._ptrCfg[k]; else this._ptrCfg[k] = n; }
+      else if (!v) delete this._ptrCfg[k]; else this._ptrCfg[k] = v;
+      fire();
+    }));
+  }
   _fire(config) {
     this._config = { ...config };
     this._skipNextRender = true;

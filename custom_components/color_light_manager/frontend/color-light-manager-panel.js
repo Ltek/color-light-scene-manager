@@ -3,11 +3,13 @@
 // them into scenes.yaml, compare each with its copy, and keep the results. Scene Groups: a set of lights and the
 // scenes that replace each other on them; the page edits them and shows which scene each is in, and why. Plain JS,
 // no build step.
-// Version: v2026.12.17.17
+// Version: v2026.12.17.18
 
 const DOMAIN = "color_light_manager";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const TABS = [["groups", "Scene Groups"], ["scenes", "Scenes"], ["lights", "Lights"], ["migration", "Migration"]];
+const TABS = [["groups", "Scene Groups"], ["scenes", "Scenes"], ["designs", "Card Designs"], ["lights", "Lights"], ["migration", "Migration"]];
+const DESIGN_EXPORT = "color_light_manager.designs";
+const CARD_TAG = "color-light-scene-card";
 const WHITE_FORMATS = [["", "Kelvin (default)"], ["xy", "xy"], ["hs", "Hue / saturation"], ["rgb", "RGB"], ["rgbw", "RGBW"], ["rgbww", "RGBWW"]];
 const STATUS = { off: "Off", none: "No scene", scene: "In a scene", applying: "Starting…" };
 const POLICY = { tolerant: "Past the tolerances (default)", strict: "Any change", sticky: "Only when a light turns on or off" };
@@ -34,11 +36,14 @@ class ColorLightManagerPanel extends HTMLElement {
     this._draft = null;       // the Scene Group being edited
     const tab = new URLSearchParams(location.search).get("tab");
     this._tab = TABS.some(([k]) => k === tab) ? tab : "groups";
+    this._openDesign = new URLSearchParams(location.search).get("design");   // ?tab=designs&design=<id>: open it
   }
 
   set hass(h) {
     const first = !this._hass;
     this._hass = h;
+    if (this._dEditor) this._dEditor.hass = h;
+    if (this._dPreview) this._dPreview.hass = h;
     if (first && this._root) this._reload();
   }
   get hass() { return this._hass; }
@@ -53,9 +58,9 @@ class ColorLightManagerPanel extends HTMLElement {
       this._root = this.attachShadow({ mode: "open" });
       this._root.innerHTML = `<style>${STYLE}</style><div id="main"></div>`;
       this._main = this._root.getElementById("main");
-      this._root.addEventListener("click", (e) => this._onClick(e));
-      this._root.addEventListener("input", (e) => this._onInput(e));
-      this._root.addEventListener("change", (e) => this._onChange(e));
+      this._root.addEventListener("click", (e) => { if (!this._inCard(e)) this._onClick(e); });
+      this._root.addEventListener("input", (e) => { if (!this._inCard(e)) this._onInput(e); });
+      this._root.addEventListener("change", (e) => { if (!this._inCard(e)) this._onChange(e); });
     }
     this._render();
     if (this._hass) this._reload();
@@ -63,6 +68,9 @@ class ColorLightManagerPanel extends HTMLElement {
   }
 
   disconnectedCallback() { clearTimeout(this._timer); this._timer = null; }
+
+  /** Events from the designer's card editor and preview are theirs, not the page's. */
+  _inCard(e) { const p = e.composedPath ? e.composedPath() : []; return (this._dEditor && p.includes(this._dEditor)) || (this._dPreview && p.includes(this._dPreview)); }
 
   _schedule() {
     clearTimeout(this._timer);
@@ -77,7 +85,9 @@ class ColorLightManagerPanel extends HTMLElement {
     } catch (err) {
       this._state = { error: err?.message || String(err) };
     }
-    if (!this._draft && !this._sdraft && !this._root?.activeElement?.matches?.("input, select")) this._render();  // don't redraw while editing
+    if (this._tab === "designs" && !this._dcards && !this._dcardsAsked) this._loadDesignCards();
+    if (this._openDesign && this._state?.designs) { const id = this._openDesign; this._openDesign = null; if (this._state.designs.some((d) => d.id === id)) { this._designEdit(id); return; } }
+    if (!this._draft && !this._sdraft && !this._ddraft && !this._root?.activeElement?.matches?.("input, select")) this._render();  // don't redraw while editing
   }
 
   async _send(msg) {
@@ -102,6 +112,7 @@ class ColorLightManagerPanel extends HTMLElement {
     if (act.startsWith("s-")) { this._sceneClick(act, b); return; }
     if (act.startsWith("l-") || act.startsWith("f-")) { this._lightsClick(act, b); return; }
     if (act.startsWith("p-")) { this._paletteClick(act, b); return; }
+    if (act.startsWith("dz-")) { this._designClick(act, b); return; }
     if (act === "m-methods") { this._send({ type: "migration/import_methods", data: {} }); return; }
     if (act === "s-from-yaml") { this._sceneFromYaml(b.dataset.e); return; }
     if (act === "verdict") {
@@ -116,7 +127,10 @@ class ColorLightManagerPanel extends HTMLElement {
       if (confirm("Take the HA copies this integration wrote out of scenes.yaml? The learned values are kept, and a backup of scenes.yaml is beside it.")) this._send({ type: "copies/remove", data: {} });
       return;
     }
-    if (act === "tab") { this._tab = v; this._render(); this._schedule(); return; }
+    if (act === "tab") {
+      if (this._ddraft && this._designDirty() && !confirm("Leave the designer? Your changes to this design aren't saved.")) return;
+      this._ddraft = null; this._tab = v; if (v === "designs") this._loadDesignCards(); this._render(); this._schedule(); return;
+    }
     // Scene Groups
     const gid = b.dataset.group;
     if (act === "g-new") { this._draft = blankGroup(); this._draftBase = null; this._render(); return; }
@@ -159,6 +173,7 @@ class ColorLightManagerPanel extends HTMLElement {
     if (e.target.dataset?.sf) { this._sceneField(e.target, false); return; }
     if (e.target.dataset?.lf) { this._lightsFilter(e.target); return; }
     if (e.target.dataset?.pn === "name") { this._pname = e.target.value; return; }
+    if (e.target.dataset?.dz === "name" && this._ddraft) { this._ddraft.name = e.target.value; this._syncDesignSave(); return; }
     const f = e.target.dataset?.f;
     if (!f || !this._draft) return;
     const d = this._draft, t = e.target;
@@ -329,6 +344,7 @@ class ColorLightManagerPanel extends HTMLElement {
     else if (this._tab === "groups") body = this._draft ? this._renderEditor(st) : this._renderGroups(st);
     else if (this._tab === "scenes") body = this._sdraft ? this._renderSceneEditor(st) : this._renderScenes2(st) + this._renderHaScenes(st);
     else if (this._tab === "lights") body = this._renderLights(st);
+    else if (this._tab === "designs") body = this._ddraft ? this._renderDesigner(st) : this._renderDesigns(st);
     else body = this._renderRunning(st) + this._renderCards(st) + this._renderProposals(st) + this._renderScenes(st, busy) + this._renderResults(st);
     const msg = this._msg ? `<div class="msg ${this._msg.err ? "err" : ""}"><span>${esc(this._msg.text)}</span>
       <button class="icon" data-act="msg-close" title="Close">✕</button></div>` : "";
@@ -346,6 +362,7 @@ class ColorLightManagerPanel extends HTMLElement {
           ${st?.version ? `<span class="ver">v${esc(st.version)}</span>` : ""}</div>
       </div>`;
     this._wireEntPick();
+    if (this._tab === "designs" && this._ddraft) this._mountDesigner();
   }
 
   /** Entity fields, as Plex Center's: type to filter (every word, in the name or the id), the matches listed under
@@ -591,6 +608,11 @@ const STYLE = `
   .msg.err { border-left-color: var(--error-color, #f44336); }
   .msg .icon { margin-left: auto; }
   .warntxt { color: var(--warning-color, #ff9800) !important; }
+  .designer { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 44%); gap: 16px; align-items: start; margin-top: 12px; }
+  .designer .dz-pv { position: sticky; top: 8px; }
+  .designer .pvt { margin: 0 0 6px 4px; }
+  @media (max-width: 900px) { .designer { grid-template-columns: 1fr; } .designer .dz-pv { position: static; order: -1; } }
+  input.dname { font-size: 1.15em; font-weight: 500; width: 100%; max-width: 420px; }
   .hc { background: var(--ha-card-background, var(--card-background-color)); border-radius: var(--ha-card-border-radius, 12px);
     box-shadow: var(--ha-card-box-shadow, none); border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, var(--divider-color));
     margin: 0 0 16px; padding: 8px 0 4px; }
@@ -952,6 +974,165 @@ Object.assign(ColorLightManagerPanel.prototype, {
         <div class="rowsbox">${favs || `<div class="pad muted">No favorites yet.</div>`}</div></div>`;
   },
 
+  // ---------------------------------------------------------------- Card Designs
+  // A card design is a Color Light & Scene Card's whole layout and settings; dashboard cards point at one
+  // (`design: <id>`) and keep only a few settings of their own (size, text and icon size, collapsed, title, icon).
+  async _loadDesignCards() {
+    this._dcardsAsked = true;
+    try { const r = await this._hass.callWS({ type: `${DOMAIN}/designs/cards` }); this._state = r; this._dcards = r.design_cards; }
+    catch (err) { this._msg = { err: true, text: err?.message || String(err) }; }
+    if (!this._ddraft) this._render();
+  },
+  _renderDesigns(st) {
+    const ds = st.designs || [], cards = this._dcards || [];
+    const uses = (id) => cards.filter((c) => c.pointer === id);
+    const list = ds.map((d) => {
+      const u = uses(d.id), inl = cards.filter((c) => !c.pointer && c.design === d.id);
+      return `<div class="hc group"><div class="ghead"><ha-icon class="lead-icon" icon="mdi:view-dashboard-edit-outline"></ha-icon>
+        <div class="gtext"><div class="gname">${esc(d.name)}</div>
+          <div class="muted"><code>design: ${esc(d.id)}</code> · ${d.sections} sections · ${d.buttons} buttons${d.scene_group ? ` · Scene Group <code>${esc(d.scene_group)}</code>` : ""}</div>
+          <div class="muted">${u.length ? `On ${u.map((c) => `${esc(c.dashboard)}${c.view ? ` / ${esc(c.view)}` : ""}`).join(", ")}` : "Not on a dashboard yet"}${inl.length ? ` · ${inl.length} card${inl.length === 1 ? "" : "s"} still inline with this design` : ""}</div></div>
+        <span class="acticons">
+          ${ICON_BTN("dz-edit", "mdi:pencil", "Edit in the designer", d.id)}
+          ${ICON_BTN("dz-dup", "mdi:content-copy", "Duplicate", d.id)}
+          ${ICON_BTN("dz-rename", "mdi:rename-box", "Rename", d.id, "", `data-name="${esc(d.name)}"`)}
+          ${ICON_BTN("dz-yaml", "mdi:code-braces", "The card YAML to point at it", d.id)}
+          ${ICON_BTN("dz-export", "mdi:export-variant", "Export", d.id)}
+          ${ICON_BTN("dz-delete", "mdi:trash-can-outline", "Delete", d.id, "danger", `data-name="${esc(d.name)}" data-used="${u.length}"`)}
+        </span></div></div>`;
+    }).join("");
+    const inline = cards.filter((c) => !c.pointer);
+    const crow = (c) => {
+      const d = c.design && ds.find((x) => x.id === c.design);
+      const status = c.pointer ? (c.pointer_ok ? `<span class="ok">✓ points at ${esc((ds.find((x) => x.id === c.pointer) || {}).name || c.pointer)}</span>` : `<span class="warntxt">points at <code>${esc(c.pointer)}</code>, which isn't there</span>`)
+        : d ? `<span class="muted">inline · same as the design ${esc(d.name)}</span>` : `<span class="warntxt">inline · not imported yet</span>`;
+      const old = c.type === "custom:color-light-manager-card" ? ` · <span class="muted">old card</span>` : "";
+      return `<div class="srow scene"><div class="sinfo"><div class="stitle">${esc(c.title || "Card")}</div>
+          <div class="sdesc">${esc(c.dashboard)}${c.view ? ` / ${esc(c.view)}` : ""}${old}</div></div>
+        <div class="copy">${status}</div>
+        <div class="acts">${c.pointer ? "" : `<button class="btn small ${d ? "accent" : ""}" data-act="dz-move" data-i="${cards.indexOf(c)}" title="Back up the dashboard, then replace this card by a pointer to its design">Move to the integration</button>`}</div></div>`;
+    };
+    return `<div class="intro muted">A card design is a whole Color Light &amp; Scene Card: its sections, buttons, looks and Scene Group. A card
+      on a dashboard points at one and keeps only its own size, text and icon size, start collapsed, title and icon, so one design can be on
+      several dashboards and a change shows on all of them.</div>
+      <div class="listhead"><button class="addbtn" data-act="dz-new"><ha-icon icon="mdi:plus"></ha-icon>Card design</button><span class="grow"></span>
+        ${ICON_BTN("dz-import-json", "mdi:import", "Import designs (JSON)")}${ICON_BTN("dz-export-all", "mdi:export-variant", "Export every design", "", "", ds.length ? "" : "disabled")}</div>
+      ${list || `<div class="hc"><div class="pad muted">No card designs yet. Import your cards below.</div></div>`}
+      <div class="hc"><div class="fold-title">Cards on your dashboards</div>
+        <div class="fold-intro muted">Every Color Light Manager card (old or new). <b>Import</b> makes a design of every card that keeps its whole
+          config on the dashboard; cards that differ only in title, icon, size or starting collapsed share one design. <b>Move to the integration</b>
+          then backs up that dashboard (in <code>color_light_manager_backups/</code> beside your configuration) and replaces the card by its pointer,
+          keeping what it differed in as its own settings. Nothing changes on a dashboard until you move a card.</div>
+        ${inline.some((c) => !c.design) ? `<div class="listhead pad0"><button class="btn small accent" data-act="dz-import">Import all cards</button></div>` : ""}
+        <div class="rowsbox">${this._dcards ? (cards.map(crow).join("") || `<div class="pad muted">No Color Light Manager cards found.</div>`) : `<div class="pad muted">Looking at the dashboards…</div>`}</div></div>`;
+  },
+  _designDirty() { return !!this._ddraft && JSON.stringify({ n: this._ddraft.name, c: this._ddraft.config }) !== this._ddraftBase; },
+  _designSaveBtn() {
+    const dirty = this._designDirty();
+    return `<button class="btn save ${dirty ? "accent" : "saved"}" data-act="dz-save" ${dirty && !this._dbusy ? "" : "disabled"}><ha-icon icon="${dirty ? "mdi:content-save" : "mdi:check"}"></ha-icon>${this._dbusy ? "Saving…" : dirty ? "Save" : "Saved"}</button>`;
+  },
+  _syncDesignSave() { const b = this._root?.querySelector('[data-act="dz-save"]'); if (b) b.outerHTML = this._designSaveBtn(); },
+  _renderDesigner(st) {
+    const d = this._ddraft;
+    const ready = !!customElements.get(`${CARD_TAG}-editor`);
+    return `<div class="hc"><div class="ghead"><ha-icon class="lead-icon" icon="mdi:view-dashboard-edit-outline"></ha-icon>
+        <div class="gtext"><input class="dname" data-dz="name" value="${esc(d.name)}" placeholder="Design name">
+          <div class="muted">${d.id ? `<code>design: ${esc(d.id)}</code>` : "New design"} · the preview is the real card</div></div>
+        <span class="acticons"><button class="btn" data-act="dz-cancel">Cancel</button>${this._designSaveBtn()}</span></div></div>
+      ${ready ? `<div class="designer"><div class="dz-ed" id="dz-editor"></div><div class="dz-pv"><div class="muted pvt">Preview</div><div id="dz-preview"></div></div></div>`
+        : `<div class="hc"><div class="pad">The card's code isn't loaded on this page yet: reload the page.</div></div>`}`;
+  },
+  _mountDesigner() {
+    const d = this._ddraft;
+    if (!customElements.get(`${CARD_TAG}-editor`)) return;
+    if (!this._dEditor) {
+      const ed = document.createElement(`${CARD_TAG}-editor`);
+      ed._inDesigner = true;
+      ed.addEventListener("config-changed", (e) => {
+        e.stopPropagation();
+        const { type, ...cfg } = e.detail.config || {};
+        this._ddraft.config = cfg;
+        this._dPreview?.setConfig({ ...cfg, type: `custom:${CARD_TAG}` });
+        this._syncDesignSave();
+      });
+      ed.hass = this._hass; ed.setConfig({ ...d.config, type: `custom:${CARD_TAG}` });
+      const pv = document.createElement(CARD_TAG);
+      pv.setConfig({ ...d.config, type: `custom:${CARD_TAG}` }); pv.hass = this._hass;
+      this._dEditor = ed; this._dPreview = pv;
+    }
+    this._root.getElementById("dz-editor")?.appendChild(this._dEditor);
+    this._root.getElementById("dz-preview")?.appendChild(this._dPreview);
+  },
+  async _designEdit(id) {
+    try {
+      const r = await this._hass.callWS({ type: `${DOMAIN}/designs/get`, design: id });
+      this._state = r;
+      this._ddraft = { id: r.design.id, name: r.design.name, config: r.design.config };
+    } catch (err) { this._msg = { err: true, text: err?.message || String(err) }; this._render(); return; }
+    this._ddraftBase = JSON.stringify({ n: this._ddraft.name, c: this._ddraft.config });
+    this._dEditor = null; this._dPreview = null; this._tab = "designs"; this._render();
+  },
+  async _designClick(act, b) {
+    const id = b.dataset.group, ds = this._state.designs || [];
+    const call = async (type, data, ok) => {
+      try { const r = await this._hass.callWS({ type: `${DOMAIN}/${type}`, ...data }); this._state = r; if (r.design_cards) this._dcards = r.design_cards; this._msg = ok ? { text: typeof ok === "function" ? ok(r) : ok } : null; return r; }
+      catch (err) { this._msg = { err: true, text: err?.message || String(err) }; return null; }
+      finally { this._render(); }
+    };
+    if (act === "dz-edit") { this._designEdit(id); return; }
+    if (act === "dz-new") {
+      this._ddraft = { id: null, name: "New card design", config: { title: "Lights", sections: [], presets: [] } };
+      this._ddraftBase = ""; this._dEditor = null; this._dPreview = null; this._render(); return;
+    }
+    if (act === "dz-cancel") { if (this._designDirty() && !confirm("Discard your changes to this design?")) return; this._ddraft = null; this._dEditor = null; this._dPreview = null; this._render(); return; }
+    if (act === "dz-save") {
+      const d = this._ddraft; if (!d.name.trim()) { this._msg = { err: true, text: "Give the design a name." }; this._render(); return; }
+      this._dbusy = true; this._syncDesignSave();
+      try {
+        const r = await this._hass.callWS({ type: `${DOMAIN}/designs/save`, design: { ...(d.id ? { id: d.id } : {}), name: d.name, config: d.config } });
+        this._state = r; d.id = r.saved_design; this._ddraftBase = JSON.stringify({ n: d.name, c: d.config }); this._msg = null;
+      } catch (err) { this._msg = { err: true, text: err?.message || String(err) }; }
+      this._dbusy = false; this._syncDesignSave(); return;
+    }
+    if (act === "dz-dup") { const n = prompt("Name of the copy:", `${(ds.find((x) => x.id === id) || {}).name || id} (copy)`); if (n) call("designs/duplicate", { design: id, name: n }, "Copied."); return; }
+    if (act === "dz-rename") { const n = prompt("New name:", b.dataset.name); if (n && n.trim()) call("designs/rename", { design: id, name: n.trim() }); return; }
+    if (act === "dz-delete") {
+      const used = Number(b.dataset.used) || 0;
+      if (!confirm(`Delete the card design "${b.dataset.name}"?${used ? `\n\n${used} dashboard card${used === 1 ? " points" : "s point"} at it: ${used === 1 ? "it" : "they"} will say "Card design not found".` : ""}`)) return;
+      call("designs/delete", { design: id }); return;
+    }
+    if (act === "dz-yaml") {
+      this._dialog("The card on a dashboard", `type: custom:${CARD_TAG}\ndesign: ${id}\n# optional, for this dashboard only:\n# scale: 1.2\n# text_scale: 1.1\n# icon_scale: 1\n# start_collapsed: true\n# title: Theater\n# icon: mdi:theater\n`,
+        { note: "Paste this as a card (Add card → Manual), or pick the Color Light & Scene Card and choose the design." }); return;
+    }
+    if (act === "dz-export" || act === "dz-export-all") {
+      const pick = act === "dz-export" ? [id] : ds.map((x) => x.id), out = [];
+      for (const i of pick) { try { out.push((await this._hass.callWS({ type: `${DOMAIN}/designs/get`, design: i })).design); } catch (_) { /* */ } }
+      this._dialog(act === "dz-export" ? "Export the design" : "Export every design", JSON.stringify({ type: DESIGN_EXPORT, version: 1, exported: new Date().toISOString().slice(0, 10),
+        designs: out.map((d) => ({ id: d.id, name: d.name, config: d.config })) }, null, 2), { note: "Use Import on another Home Assistant, or later on this one. Styles from the shared libraries are referenced by name." });
+      return;
+    }
+    if (act === "dz-import-json") {
+      const text = await this._dialog("Import card designs", "", { importing: true, note: "Paste designs as exported. One with the id of a design you have replaces it only if you say so." });
+      if (text == null || !text.trim()) return;
+      let list;
+      try { const data = JSON.parse(text); list = Array.isArray(data) ? data : data.type === DESIGN_EXPORT ? data.designs : data.config ? [data] : null; if (!list?.length) throw new Error("no designs in it"); }
+      catch (err) { this._msg = { err: true, text: `Not imported: ${err.message || err}` }; this._render(); return; }
+      const have = new Set(ds.map((x) => x.id));
+      const clash = list.filter((x) => x.id && have.has(x.id));
+      const replace = clash.length ? confirm(`${clash.map((x) => x.name || x.id).join(", ")} already exist${clash.length === 1 ? "s" : ""}.\n\nOK: replace. Cancel: import ${clash.length === 1 ? "it" : "them"} as new designs.`) : false;
+      let n = 0;
+      for (const x of list) { try { await this._hass.callWS({ type: `${DOMAIN}/designs/save`, design: { ...(x.id && (replace || !have.has(x.id)) ? { id: x.id } : {}), name: x.name || "Imported design", config: x.config || {} } }); n++; } catch (_) { /* */ } }
+      this._msg = { text: `Imported ${n} design${n === 1 ? "" : "s"}.` }; this._reload(); this._loadDesignCards(); return;
+    }
+    if (act === "dz-import") { call("designs/import", {}, (r) => `Designs made: ${r.imported_designs.added.length}${r.imported_designs.matched.length ? `; cards that match one already: ${r.imported_designs.matched.length}` : ""}.`); return; }
+    if (act === "dz-move") {
+      const c = (this._dcards || [])[Number(b.dataset.i)]; if (!c) return;
+      if (!confirm(`Move "${c.title || "Card"}" on ${c.dashboard}${c.view ? ` / ${c.view}` : ""} to the integration?\n\nThe dashboard is backed up first, then this card's YAML is replaced by a pointer to its design (imported now if it isn't yet). Its look doesn't change.`)) return;
+      call("designs/move", { url: c.url || null, path: c.path, print: c.print }, (r) => `Moved: the card points at ${r.moved.design}. Backup: ${r.moved.backup}. Reload that dashboard to see it.`);
+    }
+  },
+
   // ---------------------------------------------------------------- Lights: the palette (Color Entities)
   // Color Entities (color.* from the Color helper; legacy input_color.*) are the shared colours: a card button linked
   // to one, and a Scene Builder scene that uses one, follow it. Made here through the helper's own config flow, the
@@ -1119,7 +1300,7 @@ Object.assign(ColorLightManagerPanel.prototype, {
       const isNew = c.type === "custom:color-light-scene-card";
       const made = Object.values(c.helpers_made || {}).filter(Boolean).length;
       const items = [
-        ["Card", isNew ? ok("Color Light &amp; Scene Card") : todo("old card: change its type to <code>custom:color-light-scene-card</code> (tools/convert_card.py)")],
+        ["Card", isNew ? ok("Color Light &amp; Scene Card") : todo("old card: <b>Card Designs</b> → Move to the integration")],
         ["Scene Group", c.scene_group ? (c.scene_group_ok ? ok(`<code>${esc(c.scene_group)}</code>`) : todo(`<code>${esc(c.scene_group)}</code> isn't there`))
           : c.helpers.length ? (made === c.helpers.length ? todo(`made from ${c.helpers.map((h) => `<code>${esc(h)}</code>`).join(", ")}: set it as the card's Scene Group`)
             : todo(`uses ${c.helpers.map((h) => `<code>${esc(h)}</code>`).join(", ")}: make a Scene Group below`)) : na("none used")],

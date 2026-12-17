@@ -183,7 +183,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry.async_on_unload(hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, _devices_changed))
     hass.data[DATA_GROUPS] = groups
-    await async_setup_admin(hass, Jobs(hass, copies, log), groups, built, lights)
+    from .designs import Designs  # noqa: PLC0415
+
+    designs = Designs(hass)
+    await designs.async_load()
+    await async_setup_admin(hass, Jobs(hass, copies, log), groups, built, lights, designs)
 
     debouncer = Debouncer(hass, _LOGGER, cooldown=2.0, immediate=False, function=copies.async_scan)
 

@@ -1,5 +1,26 @@
 # Changelog
 
+## v2026.12.17.18
+
+- **Card designs.** A Color Light & Scene Card's whole layout and settings (sections, buttons, looks, Scene Group)
+  can be kept by the integration, and the dashboard card only points at it: `design: <id>`, plus, for that dashboard,
+  `scale`, `text_scale`, `icon_scale`, `start_collapsed`, `title` and `icon`. One design can be on several
+  dashboards; a change shows on all of them.
+  - **Card Designs tab** (new): the designs, each with Edit, Duplicate, Rename, Export, Delete and the card YAML
+    to point at it; **Import** designs (JSON).
+  - **The designer**: the card's editor, with the real card as a live preview; Save / Saved.
+  - **Cards on your dashboards**: every Color Light Manager card (old or new). **Import all cards** makes a design of
+    each card that keeps its whole config on the dashboard; cards that differ only in title, icon, size or starting
+    collapsed share one. **Move to the integration** backs up that dashboard (to
+    `color_light_manager_backups/` in the config folder), then replaces the card by its pointer, keeping what it
+    differed in as its own settings and Home Assistant's placement keys (`grid_options`, `visibility`). It refuses
+    if the card changed since the page listed it.
+  - A pointer card's editor (on the dashboard) holds only the design picker, those settings and a link to the
+    designer. New cards from the card picker point at a design.
+  - The card keeps the last design in the browser, so it draws at once on the next load, and fetches it again when
+    it changes. Any logged-in user can read designs; editing them stays admin-only.
+- Cards with their whole config inline keep working as before.
+
 ## v2026.12.17.17
 
 - **Favorites → Make a Color Entity** (Lights tab): a favorite becomes a Color Entity in the Palette, with its colour

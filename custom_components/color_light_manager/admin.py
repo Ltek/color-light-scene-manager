@@ -158,7 +158,45 @@ async def _m_import_group(hass, msg):
     return {"saved": g.id}
 
 
+def _card_methods(hass, card: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The Send Methods a card had, per light: its per-light ones, and its card default for its other lights."""
+    from .cards import expand_lights  # noqa: PLC0415
+
+    out = {k: dict(v) for k, v in card["methods"].items()}
+    if card["default_method"]:
+        for light in expand_lights(hass, card["lights"], []):
+            out.setdefault(light, dict(card["default_method"]))
+    return out
+
+
+async def _m_import_methods(hass, msg):
+    """Copy the cards' Send Methods to the integration (only for lights that have none set here yet)."""
+    copies, lights = _jobs(hass).copies, _lights(hass)
+    done = []
+    for card in copies.cards:
+        for light, m in _card_methods(hass, card).items():
+            if lights.methods.get(light) or light in done:
+                continue
+            await lights.async_set_method(light, m.get("white"), bool(m.get("effect_separate")))
+            done.append(light)
+    return {"imported_methods": done}
+
+
+async def _s_from_yaml(hass, msg):
+    """A scenes.yaml scene's lights, as a Scene Builder draft (the page opens it; nothing is saved)."""
+    st = hass.states.get(msg["entity_id"])
+    targets = _groups(hass).source.targets(msg["entity_id"]) if st else None
+    if not targets:
+        raise HomeAssistantError(f"{msg['entity_id']} can't be read")
+    lights = {e: dict(t) for e, t in targets.items() if e.startswith("light.")}
+    name = str(st.attributes.get("friendly_name") or msg["entity_id"])
+    return {"draft": {"name": name, "icon": st.attributes.get("icon") or "", "lights": lights,
+                      "skipped": sorted(e for e in targets if not e.startswith("light."))}}
+
+
 BUILDER_COMMANDS = [
+    _cmd("migration/import_methods", {}, _m_import_methods),
+    _cmd("scenes/from_yaml", {vol.Required("entity_id"): str}, _s_from_yaml),
     _cmd("migration/import_group", {vol.Required("helper"): str, vol.Optional("name"): str}, _m_import_group),
     _cmd("scenes/plan", {vol.Required("lights"): [str], vol.Optional("capture", default=False): bool}, _b_plan),
     _cmd("scenes/save", {vol.Required("scene"): dict}, _b_save),
@@ -179,6 +217,40 @@ def z2m_state(hass: HomeAssistant) -> dict[str, Any]:
     if z is None:
         return {"available": False, "groups": []}
     return {"available": z.available, "base": z.base, "groups": [g.info() for g in z.groups.values()]}
+
+
+def ha_scenes(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """Home Assistant's own scenes that can be read (scenes.yaml / its scene editor), not this integration's copies
+    or Scene Builder scenes: the page lists them so they can be copied into the Scene Builder."""
+    from .const import RECORDED_ID_PREFIX  # noqa: PLC0415
+
+    src = _groups(hass).source
+    out = []
+    for st in hass.states.async_all("scene"):
+        cid = st.attributes.get("id")
+        if cid is None or str(cid).startswith(RECORDED_ID_PREFIX):
+            continue
+        t = src.targets(st.entity_id) or {}
+        out.append({"entity_id": st.entity_id, "name": st.attributes.get("friendly_name") or st.entity_id,
+                    "lights": sum(1 for e in t if e.startswith("light.")), "others": sum(1 for e in t if not e.startswith("light."))})
+    return sorted(out, key=lambda x: x["name"].lower())
+
+
+def cards_state(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """Every card, with where each thing it used went (the Migration tab)."""
+    copies, groups = _jobs(hass).copies, _groups(hass)
+    data = hass.data.get(DATA_ADMIN, {})
+    lights = data.get("lights")
+    out = []
+    for c in copies.cards:
+        m = _card_methods(hass, c)
+        out.append({**c,
+                    "scene_group_ok": bool(c.get("scene_group") and hass.states.get(c["scene_group"])),
+                    "helpers_made": {h: next((g.id for g in groups.groups.values() if g.group.get("imported_from") == h), None)
+                                     for h in c["helpers"]},
+                    "methods_all": m,
+                    "methods_missing": sorted(l for l in m if not (lights and lights.methods.get(l)))})
+    return out
 
 
 def state(hass: HomeAssistant) -> dict[str, Any]:
@@ -208,6 +280,8 @@ def state(hass: HomeAssistant) -> dict[str, Any]:
             for p in copies.proposals
         ],
         "scenes_file": copies.options.get("scenes_file") or "scenes.yaml",
+        "cards": cards_state(hass),
+        "ha_scenes": ha_scenes(hass),
     }
 
 

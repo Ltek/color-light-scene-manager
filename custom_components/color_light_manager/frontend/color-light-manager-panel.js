@@ -3,7 +3,7 @@
 // them into scenes.yaml, compare each with its copy, and keep the results. Scene Groups: a set of lights and the
 // scenes that replace each other on them; the page edits them and shows which scene each is in, and why. Plain JS,
 // no build step.
-// Version: v2026.12.17.15
+// Version: v2026.12.17.16
 
 const DOMAIN = "color_light_manager";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -101,6 +101,9 @@ class ColorLightManagerPanel extends HTMLElement {
     if (act === "run") { this._send({ type: "run", data: { action: v, ...(scene ? { scene } : {}) } }); return; }
     if (act.startsWith("s-")) { this._sceneClick(act, b); return; }
     if (act.startsWith("l-") || act.startsWith("f-")) { this._lightsClick(act, b); return; }
+    if (act.startsWith("p-")) { this._paletteClick(act, b); return; }
+    if (act === "m-methods") { this._send({ type: "migration/import_methods", data: {} }); return; }
+    if (act === "s-from-yaml") { this._sceneFromYaml(b.dataset.e); return; }
     if (act === "verdict") {
       const cur = (this._state?.results || []).find((r) => r.id === entry)?.verdict;
       this._send({ type: "verdict", data: { entry, verdict: cur === v ? null : v } });
@@ -155,6 +158,7 @@ class ColorLightManagerPanel extends HTMLElement {
   _onInput(e) {
     if (e.target.dataset?.sf) { this._sceneField(e.target, false); return; }
     if (e.target.dataset?.lf) { this._lightsFilter(e.target); return; }
+    if (e.target.dataset?.pn === "name") { this._pname = e.target.value; return; }
     const f = e.target.dataset?.f;
     if (!f || !this._draft) return;
     const d = this._draft, t = e.target;
@@ -246,6 +250,7 @@ class ColorLightManagerPanel extends HTMLElement {
     }
     if (e.target.dataset?.lm) { this._lightsMethod(e.target); return; }
     if (e.target.dataset?.fn) { this._favRename(e.target); return; }
+    if (e.target.dataset?.pe) { this._paletteEdit(e.target); return; }
     this._onChangeNow(e);
     this._syncSave();
   }
@@ -322,9 +327,9 @@ class ColorLightManagerPanel extends HTMLElement {
     if (!st) body = `<div class="muted pad">Loading…</div>`;
     else if (st.error) body = `<div class="hc"><div class="pad">${esc(st.error)}</div></div>`;
     else if (this._tab === "groups") body = this._draft ? this._renderEditor(st) : this._renderGroups(st);
-    else if (this._tab === "scenes") body = this._sdraft ? this._renderSceneEditor(st) : this._renderScenes2(st);
+    else if (this._tab === "scenes") body = this._sdraft ? this._renderSceneEditor(st) : this._renderScenes2(st) + this._renderHaScenes(st);
     else if (this._tab === "lights") body = this._renderLights(st);
-    else body = this._renderRunning(st) + this._renderProposals(st) + this._renderScenes(st, busy) + this._renderResults(st);
+    else body = this._renderRunning(st) + this._renderCards(st) + this._renderProposals(st) + this._renderScenes(st, busy) + this._renderResults(st);
     const msg = this._msg ? `<div class="msg ${this._msg.err ? "err" : ""}"><span>${esc(this._msg.text)}</span>
       <button class="icon" data-act="msg-close" title="Close">✕</button></div>` : "";
     this._main.innerHTML = `
@@ -938,10 +943,178 @@ Object.assign(ColorLightManagerPanel.prototype, {
           the card, automations and voice through its actions). The swatch is the light's last colour, the same on every device.</div>
         <div class="pad0"><input data-lf="q" value="${esc(this._lq || "")}" placeholder="Search lights"></div>
         <div class="rowsbox">${rows || `<div class="pad muted">No lights match.</div>`}${shown.length > 200 ? `<div class="pad muted">${shown.length - 200} more: search to narrow.</div>` : ""}</div></div>
+      ${this._renderPalette(st)}
       <div class="hc"><div class="fold-title">Favorites</div>
-        <div class="fold-intro muted">Colours saved from the card, shared by every device.</div>
+        <div class="fold-intro muted">Colours saved from the card, shared by every device and user. The card's ★ saves one; a card
+          moves the Favorites a browser had saved with the old card here the first time it loads there.</div>
         <div class="listhead pad0"><input type="color" data-fadd="c" value="#ffb347"><button class="addbtn" data-act="f-add"><ha-icon icon="mdi:plus"></ha-icon>Favorite</button></div>
         <div class="rowsbox">${favs || `<div class="pad muted">No favorites yet.</div>`}</div></div>`;
+  },
+
+  // ---------------------------------------------------------------- Lights: the palette (Color Entities)
+  // Color Entities (color.* from the Color helper; legacy input_color.*) are the shared colours: a card button linked
+  // to one, and a Scene Builder scene that uses one, follow it. Made here through the helper's own config flow, the
+  // way Home Assistant's Helpers page does; deleted with its config entry.
+  _paletteUse(st) {
+    const use = {};
+    for (const c of st.cards || []) for (const e of c.color_entities || []) (use[e] ||= []).push(`${c.title || "card"} (${c.dashboard})`);
+    for (const sc of st.built || []) for (const t of Object.values(sc.lights || {})) if (t.color_entity) (use[t.color_entity] ||= []).push(`scene ${sc.name}`);
+    for (const k of Object.keys(use)) use[k] = [...new Set(use[k])];
+    return use;
+  },
+  _renderPalette(st) {
+    const pal = st.palette || [], use = this._paletteUse(st);
+    const rows = pal.map((p) => {
+      const v = p.value || {}, white = v.color_temp_kelvin != null;
+      const col = white ? hex(kelvinRgb(v.color_temp_kelvin)) : hex(v.rgb_color || (v.xy_color ? xyRgb(...v.xy_color) : v.hs_color ? hsRgb(...v.hs_color) : [255, 255, 255]));
+      const bri = v.brightness != null ? Math.round(v.brightness / 2.55) : "";
+      const u = use[p.entity_id] || [];
+      return `<div class="lrow2">
+        <span class="sw big" style="background:${targetCss({ state: "on", ...v })}"></span>
+        <div class="linfo"><div>${esc(p.name)}</div><code>${esc(p.entity_id)}</code>${u.length ? `<div class="muted">Used by ${u.map(esc).join(", ")}</div>` : ""}</div>
+        <label class="nums" title="Colour">${white ? `<input type="number" min="1000" max="10000" step="50" data-pe="k" data-e="${esc(p.entity_id)}" value="${v.color_temp_kelvin}"> K`
+          : `<input type="color" data-pe="c" data-e="${esc(p.entity_id)}" value="${col}">`}</label>
+        <label class="nums" title="Brightness stored on the entity (blank = none)"><input type="number" min="1" max="100" data-pe="b" data-e="${esc(p.entity_id)}" value="${bri}" placeholder="—"> %</label>
+        <span class="acticons">${ICON_BTN("p-mode", white ? "mdi:palette" : "mdi:white-balance-sunny", white ? "Make it a colour" : "Make it a white", p.entity_id, "", `data-e="${esc(p.entity_id)}"`)}
+          ${ICON_BTN("p-delete", "mdi:trash-can-outline", "Delete", p.entity_id, "danger", `data-e="${esc(p.entity_id)}" data-name="${esc(p.name)}" data-used="${u.length}"`)}</span></div>`;
+    }).join("");
+    const colorOk = (this._hass?.config?.components || []).some((c) => c === "color" || c === "input_color");
+    return `<div class="hc"><div class="fold-title">Palette (Color Entities)</div>
+        <div class="fold-intro muted">Shared colours: a card button linked to one, and a scene here that uses one, follow it. Change a colour
+          here and every linked button changes with it.${colorOk ? "" : ` <b>The Color helper isn't installed</b>, so new ones can't be made here.`}</div>
+        <div class="listhead pad0"><input data-pn="name" placeholder="New colour's name (e.g. Theater Golden)" value="${esc(this._pname || "")}">
+          <input type="color" data-pn="c" value="#ffb347"><button class="addbtn" data-act="p-add" ${colorOk ? "" : "disabled"}><ha-icon icon="mdi:plus"></ha-icon>Colour</button></div>
+        <div class="rowsbox">${rows || `<div class="pad muted">No Color Entities yet.</div>`}</div></div>`;
+  },
+  async _paletteSet(id, patch) {
+    const v = ((this._state.palette || []).find((p) => p.entity_id === id) || {}).value || {};
+    const data = { entity_id: id };
+    if (patch.rgb_color) data.rgb_color = patch.rgb_color;
+    else if (patch.color_temp_kelvin != null) data.color_temp_kelvin = patch.color_temp_kelvin;
+    else if (v.color_temp_kelvin != null) data.color_temp_kelvin = v.color_temp_kelvin;
+    else for (const k of ["xy_color", "hs_color", "rgb_color"]) if (v[k]) { data[k] = v[k]; break; }
+    if (!data.rgb_color && !data.color_temp_kelvin && !data.xy_color && !data.hs_color) data.rgb_color = [255, 255, 255];
+    const bri = "brightness" in patch ? patch.brightness : v.brightness;
+    if (bri != null) data.brightness = bri;
+    try { await this._hass.callService(id.split(".")[0], "set_color", data); this._msg = null; }
+    catch (err) { this._msg = { err: true, text: `${id}: ${err?.message || err}` }; }
+    setTimeout(() => this._reload(), 400);
+  },
+  _paletteEdit(t) {
+    const id = t.dataset.e;
+    if (t.dataset.pe === "c") { const rgb = hexRgb(t.value); if (rgb) this._paletteSet(id, { rgb_color: rgb }); }
+    else if (t.dataset.pe === "k") { const k = Number(t.value); if (k >= 1000) this._paletteSet(id, { color_temp_kelvin: k }); }
+    else if (t.dataset.pe === "b") { const n = t.value === "" ? null : Math.max(1, Math.min(100, Number(t.value))); this._paletteSet(id, { brightness: n == null ? null : Math.round(n * 2.55) }); }
+  },
+  async _paletteClick(act, b) {
+    const id = b.dataset.e;
+    if (act === "p-mode") {
+      const v = ((this._state.palette || []).find((p) => p.entity_id === id) || {}).value || {};
+      this._paletteSet(id, v.color_temp_kelvin != null ? { rgb_color: kelvinRgb(v.color_temp_kelvin).map(clamp255) } : { color_temp_kelvin: 2700 });
+      return;
+    }
+    if (act === "p-delete") {
+      const used = Number(b.dataset.used) || 0;
+      if (!confirm(`Delete the colour "${b.dataset.name}" (${id})?${used ? ` It's used by ${used} card${used === 1 ? "" : "s"} or scene${used === 1 ? "" : "s"}: their buttons keep the last colour they had.` : ""}`)) return;
+      try { await this._deleteColor(id); this._msg = { text: `Deleted ${id}.` }; } catch (err) { this._msg = { err: true, text: `${id} not deleted: ${err?.message || err}` }; }
+      setTimeout(() => this._reload(), 600); this._render(); return;
+    }
+    if (act === "p-add") {
+      const name = (this._root.querySelector('[data-pn="name"]')?.value || "").trim();
+      const rgb = hexRgb(this._root.querySelector('[data-pn="c"]')?.value) || [255, 179, 71];
+      if (!name) { this._msg = { err: true, text: "Give the new colour a name." }; this._render(); return; }
+      this._msg = { text: `Making ${name}…` }; this._render();
+      try { const eid = await this._createColor(name, rgb); this._pname = ""; this._msg = { text: `Made ${eid || name}.` }; }
+      catch (err) { this._msg = { err: true, text: `${name} not made: ${err?.message || err}` }; }
+      setTimeout(() => this._reload(), 600); this._render();
+    }
+  },
+  // The Color helper's config flow (Settings → Helpers → Color does the same): name + "chromatic", then the colour.
+  async _createColor(name, rgb) {
+    const h = this._hass, before = new Set(Object.keys(h.states));
+    let lastErr = null;
+    for (const handler of ["color", "input_color"]) {
+      let flow = null;
+      try {
+        flow = await h.callApi("POST", "config/config_entries/flow", { handler, show_advanced_options: false });
+        let r = await h.callApi("POST", `config/config_entries/flow/${flow.flow_id}`, { name, initial_mode: "chromatic" });
+        if (r?.type === "form" && !Object.keys(r.errors || {}).length) r = await h.callApi("POST", `config/config_entries/flow/${flow.flow_id}`, { initial_color: rgb.every((x) => x === 0) ? [255, 0, 0] : rgb });
+        if (r?.type !== "create_entry") throw new Error(r?.type === "abort" ? r.reason : `step ${r?.step_id}: ${JSON.stringify(r?.errors || {})}`);
+        for (let i = 0; i < 30; i++) {
+          const ids = Object.keys(this._hass.states).filter((x) => !before.has(x) && /^(color|input_color)\./.test(x));
+          if (ids.length) return ids[0];
+          await new Promise((res) => setTimeout(res, 200));
+        }
+        return null;
+      } catch (err) {
+        lastErr = err;
+        if (flow?.flow_id) h.callApi("DELETE", `config/config_entries/flow/${flow.flow_id}`).catch(() => {});
+      }
+    }
+    throw lastErr || new Error("the Color helper isn't installed");
+  },
+  // Its config entry when it has one (that removes the entity), then the registry entry left behind.
+  async _deleteColor(id) {
+    const h = this._hass;
+    const reg = await h.callWS({ type: "config/entity_registry/get", entity_id: id }).catch(() => null);
+    if (reg?.config_entry_id) await h.callWS({ type: "config_entries/remove", entry_id: reg.config_entry_id }).catch(() => {});
+    await h.callWS({ type: "config/entity_registry/remove", entity_id: id }).catch((err) => { if (!reg?.config_entry_id) throw err; });
+  },
+
+  // ---------------------------------------------------------------- Scenes: Home Assistant's own scenes
+  _renderHaScenes(st) {
+    const list = st.ha_scenes || [];
+    if (!list.length) return "";
+    const rows = list.map((sc) => `<div class="srow scene"><div class="sinfo"><div class="stitle">${esc(sc.name)}</div>
+        <div class="sdesc"><code>${esc(sc.entity_id)}</code> · ${sc.lights} light${sc.lights === 1 ? "" : "s"}${sc.others ? ` · ${sc.others} other entit${sc.others === 1 ? "y" : "ies"} (not copied)` : ""}</div></div>
+        <div class="acts">${sc.lights ? `<button class="btn small" data-act="s-from-yaml" data-e="${esc(sc.entity_id)}" title="Open a new Scene Builder scene with these lights and values">Copy into the Scene Builder</button>` : ""}</div></div>`).join("");
+    return `<div class="hc"><div class="fold-title">Home Assistant scenes</div>
+      <div class="fold-intro muted">Scenes in <code>${esc(st.scenes_file || "scenes.yaml")}</code> (Home Assistant's scene editor; the old card's Scene Manager
+        wrote these too). They work as they are, in Scene Groups and on buttons. Copy one into the Scene Builder to have its Zigbee2MQTT
+        lights change together; the original stays until you delete it in Settings → Scenes.</div>
+      <div class="rowsbox">${rows}</div></div>`;
+  },
+  async _sceneFromYaml(eid) {
+    try {
+      const r = await this._hass.callWS({ type: `${DOMAIN}/scenes/from_yaml`, entity_id: eid });
+      this._state = r;
+      this._sdraft = { name: r.draft.name, icon: r.draft.icon || "", lights: r.draft.lights };
+      this._sdraftBase = null; this._msg = r.draft.skipped.length ? { text: `Not copied (not lights): ${r.draft.skipped.join(", ")}` } : null;
+      this._scenePlan();
+    } catch (err) { this._msg = { err: true, text: err?.message || String(err) }; this._render(); }
+  },
+
+  // ---------------------------------------------------------------- Migration: what each card used, and where it is now
+  _renderCards(st) {
+    const cards = st.cards || [];
+    if (!cards.length) return "";
+    const pal = new Set((st.palette || []).map((p) => p.entity_id));
+    const ok = (t) => `<span class="ok">✓ ${t}</span>`, todo = (t) => `<span class="warntxt">${t}</span>`, na = (t) => `<span class="muted">${t}</span>`;
+    let methodsLeft = 0;
+    const rows = cards.map((c) => {
+      const isNew = c.type === "custom:color-light-scene-card";
+      const made = Object.values(c.helpers_made || {}).filter(Boolean).length;
+      const items = [
+        ["Card", isNew ? ok("Color Light &amp; Scene Card") : todo("old card: change its type to <code>custom:color-light-scene-card</code> (tools/convert_card.py)")],
+        ["Scene Group", c.scene_group ? (c.scene_group_ok ? ok(`<code>${esc(c.scene_group)}</code>`) : todo(`<code>${esc(c.scene_group)}</code> isn't there`))
+          : c.helpers.length ? (made === c.helpers.length ? todo(`made from ${c.helpers.map((h) => `<code>${esc(h)}</code>`).join(", ")}: set it as the card's Scene Group`)
+            : todo(`uses ${c.helpers.map((h) => `<code>${esc(h)}</code>`).join(", ")}: make a Scene Group below`)) : na("none used")],
+        ["Send Methods", Object.keys(c.methods_all || {}).length ? (c.methods_missing.length ? (methodsLeft += c.methods_missing.length, todo(`${c.methods_missing.length} light${c.methods_missing.length === 1 ? "" : "s"} not copied yet`))
+          : ok("on the Lights tab")) : na("none set on the card")],
+        ["Colours", c.color_entities.length ? (c.color_entities.every((e) => pal.has(e)) ? ok(`${c.color_entities.length} in the Palette`) : todo(`missing: ${c.color_entities.filter((e) => !pal.has(e)).map(esc).join(", ")}`)) : na("none linked")],
+        ["Scenes", c.scenes.length ? ok(`${c.scenes.length} on its buttons`) : na("none")],
+        ["Fixture Profiles", c.profiles.length ? todo(`${c.profiles.length} still used (they keep working; no longer edited)`) : na("none used")],
+      ];
+      return `<div class="srow scene"><div class="sinfo"><div class="stitle">${esc(c.title || "Card")} <span class="muted">· ${esc(c.dashboard)}${c.view ? ` / ${esc(c.view)}` : ""} · ${c.buttons} buttons</span></div>
+        ${items.map(([k, v]) => `<div class="sdesc"><b>${k}:</b> ${v}</div>`).join("")}</div></div>`;
+    }).join("");
+    return `<div class="hc"><div class="fold-title">From your cards</div>
+      <div class="fold-intro muted">Every Color Light Manager card on your dashboards, and where what it used lives now: Scene Groups (Scene Groups
+        tab), Send Methods, the Palette and Favorites (Lights tab), scenes (Scenes tab). Favorites a browser kept for the old card move here
+        the first time the new card loads in that browser (${(st.favorites || []).length} here now).</div>
+      ${methodsLeft ? `<div class="listhead pad0"><button class="btn small accent" data-act="m-methods">Copy the cards' Send Methods to the Lights tab</button>
+        <span class="muted">Only lights with no Send Method set there yet.</span></div>` : ""}
+      <div class="rowsbox">${rows}</div></div>`;
   },
 
   _lightsFilter(t) {

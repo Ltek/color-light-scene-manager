@@ -15,7 +15,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util, slugify
 
-from .cards import Candidate, async_find_candidates, async_find_group_proposals, expand_lights, friendly
+from .cards import Candidate, async_card_inventory, async_find_candidates, async_find_group_proposals, expand_lights, friendly
 from .const import (
     CONF_EXCLUDE,
     CONF_SCENES_FILE,
@@ -67,6 +67,7 @@ class SceneCopies:
         self.options = options
         self.candidates: dict[str, Candidate] = {}
         self.proposals: list[dict[str, Any]] = []  # the cards' Scene Groups (input_select + scene buttons)
+        self.cards: list[dict[str, Any]] = []  # every card on the dashboards, with what it uses (Migration tab)
         self.recordings: dict[str, dict[str, Any]] = {}
         self.busy: str | None = None
         self._lock = asyncio.Lock()
@@ -107,6 +108,11 @@ class SceneCopies:
         except Exception as err:  # noqa: BLE001 - the copies still work without them
             _LOGGER.debug("card Scene Groups not read: %s", err)
             self.proposals = []
+        try:
+            self.cards = await async_card_inventory(self.hass)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("cards not read: %s", err)
+            self.cards = []
         async_dispatcher_send(self.hass, SIGNAL_CANDIDATES)
         return found
 

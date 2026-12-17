@@ -227,3 +227,65 @@ async def async_find_group_proposals(hass: HomeAssistant) -> list[dict[str, Any]
         except (KeyError, AttributeError):  # automation / script not loaded
             m["used_by"] = []
     return sorted(merged.values(), key=lambda m: m["helper"])
+
+
+def _walk_views(config: Any):
+    """(view title, card) for every Color Light Manager card, at any depth, with the view it's on."""
+    views = config.get("views") if isinstance(config, dict) else None
+    for view in views if isinstance(views, list) else []:
+        if not isinstance(view, dict):
+            continue
+        title = str(view.get("title") or view.get("path") or "")
+        for card in iter_cards(view):
+            yield title, card
+
+
+def card_inventory(card: dict) -> dict[str, Any]:
+    """What one card uses that now lives in the integration: what the Migration tab shows per card."""
+    presets = [p for p in card.get("presets") or [] if isinstance(p, dict)]
+    sections = [s for s in card.get("sections") or [] if isinstance(s, dict)]
+    helpers = sorted({sel.get("entity") for p in presets for sel in (p.get("selects") or [])
+                      if isinstance(sel, dict) and str(sel.get("entity", "")).startswith("input_select.")}
+                     | {s["default_scene_group"] for s in sections if s.get("default_scene_group")}
+                     | {p["tracker_entity"] for p in presets
+                        if str(p.get("tracker_entity", "")).startswith("input_select.")})
+    methods: dict[str, dict[str, Any]] = {}
+    for light, m in (card.get("entity_send_methods") or {}).items():
+        if not isinstance(m, dict):
+            continue
+        out = {}
+        if m.get("temperature_output_format") and m["temperature_output_format"] != "kelvin":
+            out["white"] = m["temperature_output_format"]
+        if m.get("effect_separate_call"):
+            out["effect_separate"] = True
+        if out:
+            methods[light] = out
+    default = {}
+    if card.get("temperature_output_format") and card["temperature_output_format"] != "kelvin":
+        default["white"] = card["temperature_output_format"]
+    if card.get("effect_separate_call"):
+        default["effect_separate"] = True
+    lights = sorted({e for e in (card.get("entities") or []) if isinstance(e, str)}
+                    | {e for p in presets for e in (p.get("target_entities") or []) if isinstance(e, str)})
+    return {
+        "title": str(card.get("title") or ""),
+        "type": card.get("type"),
+        "scene_group": card.get("scene_group"),
+        "helpers": helpers,
+        "methods": methods,
+        "default_method": default,
+        "lights": lights,
+        "color_entities": sorted({p["input_color_entity"] for p in presets if p.get("input_color_entity")}),
+        "profiles": sorted({str(p["profile_ref"]) for p in presets if p.get("profile_ref")}),
+        "scenes": sorted({p["scene_ref"] for p in presets if str(p.get("scene_ref", "")).startswith("scene.")}),
+        "buttons": len(presets),
+    }
+
+
+async def async_card_inventory(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """Every Color Light Manager card (old or new) on every dashboard, with what it uses."""
+    out = []
+    for url, config in (await async_load_dashboards(hass)).items():
+        for view, card in _walk_views(config):
+            out.append({"dashboard": url or "lovelace", "view": view, **card_inventory(card)})
+    return out

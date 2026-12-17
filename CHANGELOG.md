@@ -1,5 +1,22 @@
 # Changelog
 
+## v2026.12.17.16
+
+- **Everything the card used to manage is on the integration's page now**, and the card's editor points there:
+  - **Lights → Palette** (new): your Color Entities, with their colour or white, brightness, which cards and scenes
+    use each, and making and deleting them (through the Color helper, as Settings → Helpers does).
+  - **Scenes → Home Assistant scenes** (new): the scenes in `scenes.yaml` (the old card's Scene Manager wrote these),
+    each with **Copy into the Scene Builder**.
+  - **Migration → From your cards** (new): every Color Light Manager card on your dashboards (old or new) and where
+    what it used lives now: the card type, its Scene Group, Send Methods, colours, scenes, Fixture Profiles.
+    **Copy the cards' Send Methods to the Lights tab** copies them, for lights that have none set yet.
+- **The card's editor**: Color Entities, Scenes and Favorites are notes with a link to the page; Fixture Profiles
+  is gone (no card used one; a button that still has one keeps working); Scene Selects and the section default
+  scene reset show only on a button or section that still has old ones (to remove them). The Scene Tracker lists
+  the Scene Groups first.
+- **Favorites a browser kept for the old card** move into Home Assistant the first time the new card loads there
+  (skipping ones already there).
+
 ## v2026.12.17.15
 
 - **The card loads on pages opened before it was there.** A small loader on every page (an extra frontend module)

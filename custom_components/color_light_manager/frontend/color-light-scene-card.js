@@ -14,14 +14,14 @@
 // Based on Color Light & Scene Manager Card v2026.11.27.294 (Ltek/color-light-manager-card); config
 // keys unchanged, so a card's YAML moves over by changing its type.
 //
-// Version: v2026.12.17.15
+// Version: v2026.12.17.16
 //
 // Author:  LTek
 // Source:  https://github.com/Ltek/color-light-scene-manager
 //
 // ============================================================================
 
-const BUILD_NUMBER = 'v2026.12.17.15';
+const BUILD_NUMBER = 'v2026.12.17.16';
 const CARD_NAME = 'Color Light & Scene Card';
 const CARD_TAG = 'color-light-scene-card';
 const LOG_PREFIX = '[ColorLightSceneCard]';
@@ -177,6 +177,7 @@ const CLM_LINK = {
     if (this._conn === hass.connection && (this._unsub || this._busy)) return;
     if (this._unsub) { try { this._unsub(); } catch (e) {} this._unsub = null; }
     this._conn = hass.connection;
+    this._importedLocal = false;   // checked again on a new connection (the localStorage mark stops a repeat)
     this._busy = true;
     hass.connection.subscribeMessage(msg => this._got(msg), { type: `${CLM_DOMAIN}/card/subscribe` })
       .then(unsub => { this._unsub = unsub; this._busy = false; })
@@ -195,11 +196,28 @@ const CLM_LINK = {
       if (hex) LAST_LIGHT_COLORS[id] = hex;
     });
     favoritesService.setFromIntegration(this.state.favorites);
+    if (this.state.ready && !this._importedLocal) { this._importedLocal = true; this._importLocalFavorites(); }
     const same = (k) => prev && JSON.stringify(prev[k]) === JSON.stringify(this.state[k]);
     const what = (!prev || !same('groups') || !same('methods') || prev.ready !== this.state.ready) ? 'all' : 'colors';
     this._listeners.forEach(cb => { try { cb(what); } catch (e) {} });
   },
   subscribe(cb) { this._listeners.add(cb); return () => this._listeners.delete(cb); },
+  // The old card kept Favorites in each browser (localStorage). Once per browser, add those to the integration's
+  // (skipping any it already has: same name and value), then mark them as moved. The old card's copy is left.
+  _importLocalFavorites() {
+    let local = [];
+    try {
+      if (safeGetItem('clsc_favorites_moved')) return;
+      local = JSON.parse(safeGetItem(FAVORITES_STORAGE_KEY) || '[]');
+    } catch (e) { return; }
+    if (!Array.isArray(local) || !local.length) { safeSetItem('clsc_favorites_moved', '1'); return; }
+    const key = (f) => `${(f.name || '').trim()}|${JSON.stringify(f.value || {})}`;
+    const have = new Set((this.state.favorites || []).map(key));
+    const add = [...local].sort((a, b) => (a.order || 0) - (b.order || 0)).filter(f => f && f.value && !have.has(key(f)));
+    add.forEach(f => favoritesService.addFavorite(f.name, f.value));
+    safeSetItem('clsc_favorites_moved', '1');
+    if (add.length) console.info(LOG_PREFIX, `moved ${add.length} favorite(s) from this browser to Home Assistant`);
+  },
   // The Scene Group whose select entity is `entityId` (null when it isn't one).
   group(entityId) {
     const gs = (this.state && this.state.groups) || [];
@@ -8697,7 +8715,7 @@ class ColorLightManagerCardEditor extends HTMLElement {
     const light = preset.tracker_light || '';
     return `<div class="cpce-row"><label class="lbl">Scene Group</label>
         <select class="cpce-tracker-entity" data-index="${index}">
-          <option value="">Choose input_select…</option>
+          <option value="">Choose a Scene Group…</option>
           ${selects.map(x => `<option value="${escapeHtml(x.entity)}" ${ent === x.entity ? 'selected' : ''}>${escapeHtml(friendlyName(this._hass, x.entity))}</option>`).join('')}
           ${(ent && !selects.some(x => x.entity === ent)) ? `<option value="${escapeHtml(ent)}" selected>${escapeHtml(ent)} (missing)</option>` : ''}
         </select>
@@ -8720,7 +8738,7 @@ class ColorLightManagerCardEditor extends HTMLElement {
       ${preset.tracker_hide_none ? '' : `<div class="cpce-row"><label class="lbl">No Scene Text</label><input type="text" class="cpce-tracker-nonetext" data-index="${index}" value="${escapeHtml(preset.tracker_none_text || '')}" placeholder="e.g. No scene (blank = show the option as-is)"></div>
       <div class="cpce-hint">Shown in place of the scene name when no scene is on, meaning Off, None or <code>-none-</code>, or the helper is unavailable.</div>`}
       ${preset.tracker_text === 'scene' ? `<div class="cpce-row"><label class="lbl">Text Below</label><input type="text" class="cpce-tracker-subtext" data-index="${index}" value="${escapeHtml(preset.tracker_subtext || '')}" placeholder="e.g. Kitchen (leave blank for none)"></div>` : ''}
-      <div class="cpce-hint">A read-only tile. It shows the current option of this <code>input_select</code> and does nothing when pressed. Its color and icon come from the Scene button whose Scene Selects set that option. If no button matches, it uses the light's live color. The tile glows while the group is on a real scene, meaning anything other than Off or None. Add a light to show its brightness too.</div>
+      <div class="cpce-hint">A read-only tile. It shows the scene a Scene Group (one of the integration's <code>select</code> entities) is in, or an old <code>input_select</code>'s option, and does nothing when pressed. Its color and icon come from the Scene button for the current scene. If no button matches, it uses the light's live color. The tile glows while the group is on a real scene, meaning anything other than Off or None. Add a light to show its brightness too.</div>
       ${selects.length ? '' : '<div class="cpce-hint">No <code>input_select</code> helpers found. Create one in Home Assistant first, or check the Scene Group filter in the Scene Groups panel.</div>'}`;
   }
 
@@ -8730,6 +8748,7 @@ class ColorLightManagerCardEditor extends HTMLElement {
   // driven, not light-state detection. A scene-mode button, or a button that binds this group itself,
   // is unaffected; a per-button "Leave scene group alone" opt-out (Scene Selects panel) also skips it.
   _renderSectionDefaultScene(s) {
+    if (!s.default_scene_group) return '';   // the Scene Group sees for itself when the lights leave a scene
     const groups = this._allInputSelectEntities();   // respects the Scene Group filter
     const cur = s.default_scene_group || '';
     const curGroup = groups.find(g => g.entity === cur);
@@ -8741,7 +8760,8 @@ class ColorLightManagerCardEditor extends HTMLElement {
     const hint = s.type === 'sliders'
       ? 'When any slider here is <strong>moved</strong>, set this Scene Group to the option below — so the active scene de-highlights once the room diverges. Leave as “(none)” to disable.'
       : 'When a color/profile/Off button here is <strong>pressed</strong>, set this Scene Group to the option below — so the active scene de-highlights once the room diverges. Scene buttons (and any button that sets this group itself) are unaffected. Leave as “(none)” to disable.';
-    return `<div class="cpce-sub-title">Default scene reset</div>
+    return `<div class="cpce-sub-title">Default scene reset (old)</div>
+      <div class="cpce-hint">Not needed with a Scene Group: set the Scene Group to (none) to remove it.</div>
       <div class="cpce-hint">${hint}</div>
       <div class="cpce-row"><label class="lbl">Scene Group</label>
         <select class="cpce-sn-default-group" data-id="${escapeHtml(s.id)}">
@@ -9917,7 +9937,7 @@ class ColorLightManagerCardEditor extends HTMLElement {
           <div class="cpce-row"><label class="lbl">Mode</label>
             <select class="cpce-preset-mode">
               <option value="off" ${isOff ? 'selected' : ''}>Light Off</option>
-              <option value="profile" ${isProfile ? 'selected' : ''}>Fixture Profile</option>
+              ${isProfile ? `<option value="profile" selected>Fixture Profile (old)</option>` : ''}
               <option value="scene" ${isScene ? 'selected' : ''}>Scene</option>
               <option value="temp" ${isTemp ? 'selected' : ''}>Custom Temperature</option>
               <option value="color" ${isColor ? 'selected' : ''}>Custom Color</option>
@@ -9949,17 +9969,14 @@ class ColorLightManagerCardEditor extends HTMLElement {
           <div class="cpce-check"><input type="checkbox" class="cpce-preset-bri-enable" ${hasBrightness ? 'checked' : ''}><label>Set brightness with this button</label></div>
           ${hasBrightness ? `<div class="cpce-temp-editor"><input type="range" class="cpce-preset-bri" min="1" max="100" value="${brightnessPct}"><span class="cpce-bri-val">${brightnessPct}%</span></div>` : `<div class="cpce-hint">When off, this button leaves the light's current brightness unchanged.</div>`}
           ${this._renderPresetExtras(preset, index, false)}
-          <div class="cpce-row" style="margin-top:8px;">
-            <button class="cpce-mini-btn cpce-preset-save-profile" data-index="${index}" title="Save this button's look as a reusable Fixture Profile in the shared library, then point this button at it"><ha-icon icon="mdi:content-save-move-outline"></ha-icon> Save as Fixture Profile</button>
-          </div>
-          <div class="cpce-hint">Promotes this local look to the shared <strong>Fixture Profiles</strong> library so other buttons/cards can reuse it. This button then follows the profile — edit it once, all update.</div>
           ` : ''}
           ${(isColor || isTemp) ? this._renderInputColorLink(preset, index) : ''}
 
           ${!isScene && !isTracker ? `<div class="cpce-subgroup"><ha-icon icon="mdi:lightbulb-group-outline"></ha-icon>Target Lights</div>
           ${this._renderPresetActions(preset, index, mode)}` : ''}
 
-          ${!isTracker ? `<div class="cpce-subgroup"><ha-icon icon="mdi:format-list-bulleted"></ha-icon>Scene Selects</div>
+          ${!isTracker && Array.isArray(preset.selects) && preset.selects.length ? `<div class="cpce-subgroup"><ha-icon icon="mdi:format-list-bulleted"></ha-icon>Scene Selects (old)</div>
+          <div class="cpce-hint">The card's Scene Group (Scene Group panel) replaces these: remove them once the card has one.</div>
           ${this._renderPresetSelects(preset, index)}` : ''}
         </div>
       </div>
@@ -9980,7 +9997,7 @@ class ColorLightManagerCardEditor extends HTMLElement {
       const optionList = (b.option && !opts.includes(b.option)) ? [b.option, ...opts] : opts;
       return `<div class="cpce-row cpce-select-row" data-index="${index}" data-bind="${i}" style="gap:6px;">
         <select class="cpce-select-entity" data-index="${index}" data-bind="${i}" style="flex:2;min-width:150px;">
-          <option value="">Choose input_select…</option>
+          <option value="">Choose a Scene Group…</option>
           ${selects.map(s => `<option value="${escapeHtml(s.entity)}" ${s.entity === b.entity ? 'selected' : ''}>${escapeHtml(friendlyName(this._hass, s.entity))}</option>`).join('')}
           ${(b.entity && !selects.some(s => s.entity === b.entity)) ? `<option value="${escapeHtml(b.entity)}" selected>${escapeHtml(b.entity)} (missing)</option>` : ''}
         </select>
@@ -10014,12 +10031,16 @@ class ColorLightManagerCardEditor extends HTMLElement {
     const cfg = this._config || {};
     const str = ignoreFilter ? '' : (cfg.scene_group_filter_str !== undefined ? String(cfg.scene_group_filter_str) : 'scene').trim().toLowerCase();
     const label = ignoreFilter ? '' : (cfg.scene_group_filter_label || '');
-    return Object.keys(this._hass.states)
+    const st = this._hass.states;
+    const groups = Object.keys(st).filter(id => id.startsWith('select.') && st[id].attributes
+      && st[id].attributes.group !== undefined && Array.isArray(st[id].attributes.scenes)).sort()
+      .map(id => ({ entity: id, options: Array.isArray(st[id].attributes.options) ? st[id].attributes.options : [] }));
+    return groups.concat(Object.keys(this._hass.states)
       .filter(id => id.startsWith('input_select.'))
       .filter(id => !str || id.toLowerCase().includes(str))
       .filter(id => !label || getEntityLabels(this._hass, id).includes(label))
       .sort()
-      .map(id => ({ entity: id, options: (this._hass.states[id].attributes && Array.isArray(this._hass.states[id].attributes.options)) ? this._hass.states[id].attributes.options : [] }));
+      .map(id => ({ entity: id, options: (this._hass.states[id].attributes && Array.isArray(this._hass.states[id].attributes.options)) ? this._hass.states[id].attributes.options : [] })));
   }
 
   // Custom button styling — TWO independent fixed colors, each enabled separately:
@@ -12944,8 +12965,9 @@ class ColorLightManagerCardEditor extends HTMLElement {
 
         ${this._section('mdi:palette-swatch-outline', 'Favorites', 'favorites', `
           <div class="cpce-check"><input type="checkbox" id="cpce-show-favorites" ${cfg.show_favorites?'checked':''}><label for="cpce-show-favorites">Show the Favorites bar on the card</label></div>
-          <div class="cpce-hint">Favorites are kept in Home Assistant by the integration, so every device and every card shows the same ones (also on the integration's page, Lights tab). Use them to stash a colour you're experimenting with. To keep one, turn it into a button or a Color Entity.</div>
-          ${this._renderLocalFavorites()}
+          <div class="cpce-hint">Favorites are kept in Home Assistant, the same on every device and card. Save one from the bar's ★ or a Color Values section;
+          rename, reorder and delete them on <a href="/color-light-manager?tab=lights" target="_top">Color Lights &amp; Scenes → Lights</a>. Favorites this browser had saved
+          with the old card are added there the first time this card loads.</div>
         `)}
 
         ${this._section('mdi:lightbulb-group', 'Default Entities', 'entities', `
@@ -12968,34 +12990,15 @@ class ColorLightManagerCardEditor extends HTMLElement {
         `)}
 
         <div class="cpce-group-divider"><ha-icon icon="mdi:cog-outline"></ha-icon>Libraries</div>
-        <div class="cpce-hint" style="margin:0 2px 10px;">Create and manage color entities, styles, profiles, and scenes.</div>
+        <div class="cpce-hint" style="margin:0 2px 10px;">The looks shared with Easy Entity Styler. Colours, scenes and Scene Groups are kept by the integration:
+          sidebar → <a href="/color-light-manager?tab=lights" target="_top">Color Lights &amp; Scenes</a>.</div>
 
         ${this._section('mdi:link-variant', 'Color Entities', 'color-entities', `
-          <div class="cpce-hint">
-            <code>color.*</code> (Color helper) entities store a reusable color/brightness. A button set to
-            <strong>Custom Color/Temperature</strong> can link to one — the button then applies that entity's
-            value <strong>live</strong> (edit it here, every linked button updates). Legacy <code>input_color.*</code> helpers still work.
-          </div>
-          <div class="cpce-row" style="gap:8px; margin-bottom:6px;">
-            <input type="text" id="cpce-new-input-color-name" placeholder="New entity name (e.g. Theater Golden)">
-            <button class="cpce-create-preset-btn" id="cpce-create-input-color-entity"><ha-icon icon="mdi:plus"></ha-icon> Create Entity</button>
-          </div>
-          <div class="cpce-hint">Creates a <code>color</code> helper entity and, once it exists, a button linked to it (unassigned). If the entity can't be created, no button is added.</div>
-
-          <div class="cpce-collapse-head${this._ceCollapsed.manage ? ' collapsed' : ''}" data-ce-toggle="manage"><span class="cpce-subpanel-name">Manage Entities (${this._allInputColorEntities.length})</span><ha-icon icon="mdi:chevron-down"></ha-icon></div>
-          ${this._ceCollapsed.manage ? '' : this._renderColorEntitiesManageList()}
-
-          <div class="cpce-collapse-head${this._ceCollapsed.orphans ? ' collapsed' : ''}" data-ce-toggle="orphans"><span class="cpce-subpanel-name">Clean Up Orphans</span><ha-icon icon="mdi:chevron-down"></ha-icon></div>
-          ${this._ceCollapsed.orphans ? '' : `
-            <div class="cpce-hint">
-              Older integration versions could leave behind orphaned color entities (ones "no longer
-              provided by the integration") that Home Assistant won't let you delete normally. Scan for
-              and remove any such orphaned <code>color.*</code> / <code>input_color.*</code> entities here.
-            </div>
-            <button class="cpce-add-btn" id="cpce-cleanup-orphans"><ha-icon icon="mdi:broom"></ha-icon> Scan &amp; Remove Orphans</button>`}
+          <div class="cpce-hint">Color Entities (<code>color.*</code>) are made, edited and deleted on the integration's page:
+          <a href="/color-light-manager?tab=lights" target="_top">Color Lights &amp; Scenes → Lights → Palette</a>. A Custom Color / Temperature button links to one
+          in its own settings (Link to a Color Entity) and follows it live.</div>
+          ${this._allInputColorEntities.length ? `<div class="cpce-hint">${this._allInputColorEntities.length} in Home Assistant: ${this._allInputColorEntities.map(id => `<code>${escapeHtml(id)}</code>`).join(', ')}.</div>` : ''}
         `)}
-
-        ${this._section('mdi:card-multiple-outline', 'Fixture Profiles', 'profile-library', this._renderProfileLibrarySection())}
 
         ${this._section('mdi:auto-fix', 'Frame Styles', 'frame-library', this._renderFramePresets())}
 
@@ -13149,7 +13152,11 @@ class ColorLightManagerCardEditor extends HTMLElement {
           ` : ''}
         `)}
 
-        ${this._section('mdi:movie-open-cog-outline', 'Scenes', 'scene-builder', this._renderSceneBuilderSection())}
+        ${this._section('mdi:movie-open-cog-outline', 'Scenes', 'scene-builder', `
+          <div class="cpce-hint">Scenes are made and edited on the integration's page: <a href="/color-light-manager?tab=scenes" target="_top">Color Lights &amp; Scenes → Scenes</a>
+          (any lights; Zigbee2MQTT groups change together). Scenes in <code>scenes.yaml</code>, including ones this card made before,
+          are listed there too and can be copied into the Scene Builder. A Scene button here starts any <code>scene.*</code>.</div>
+        `)}
 
         ${this._section('mdi:form-dropdown', 'Scene Group', 'scene-groups', this._renderSceneGroupPick())}
 

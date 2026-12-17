@@ -106,3 +106,62 @@ async def test_card_file_is_served_with_an_etag(tmp_path):
 async def test_loader_imports_the_card_url():
     body, _ = card_mod.card_file(card_mod.LOADER_PATH)
     assert b'searchParams.get("card")' in body and b'customElements.get("color-light-scene-card")' in body
+
+
+async def test_migration_shows_every_card_and_copies_send_methods(theater, hass_ws_client):
+    """The Migration tab: each card with what it used; the cards' Send Methods are copied once asked."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from homeassistant.components.lovelace.const import LOVELACE_DATA  # noqa: PLC0415
+
+    from .conftest import FakeDash, dashboard, theater_card  # noqa: PLC0415
+
+    hass = theater.hass
+    old = theater_card()
+    old["entity_send_methods"] = {"light.riser": {"temperature_output_format": "rgbww", "effect_separate_call": True}}
+    old["temperature_output_format"] = "xy"
+    old["presets"].append({"id": "c", "mode": "color", "input_color_entity": "color.theater_blue"})
+    new = {**theater_card(), "type": "custom:color-light-scene-card", "scene_group": SELECT, "title": "New"}
+    hass.data[LOVELACE_DATA] = SimpleNamespace(dashboards={None: FakeDash(dashboard(old)), "dev": FakeDash(dashboard(new))})
+    await _group(hass)
+    from custom_components.color_light_manager.recorder import get_copies  # noqa: PLC0415
+
+    await get_copies(hass).async_scan()
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": f"{DOMAIN}/state"})
+    st = (await client.receive_json())["result"]
+    by = {c["dashboard"]: c for c in st["cards"]}
+    o, n = by["lovelace"], by["dev"]
+    assert o["type"] == "custom:color-light-manager-card" and o["helpers"] == ["input_select.theater_lighting_scenes"]
+    assert o["color_entities"] == ["color.theater_blue"]
+    assert o["methods_all"]["light.riser"] == {"white": "rgbww", "effect_separate": True}
+    assert o["methods_all"]["light.tray_1"] == {"white": "xy"}  # the card default, for its other lights
+    assert "light.riser" in o["methods_missing"]
+    assert n["scene_group_ok"] is True and n["methods_all"] == {}
+
+    await client.send_json({"id": 2, "type": f"{DOMAIN}/migration/import_methods"})
+    res = (await client.receive_json())["result"]
+    assert "light.riser" in res["imported_methods"]
+    lights = hass.data[f"{DOMAIN}_lights"]
+    assert lights.methods["light.riser"] == {"white": "rgbww", "effect_separate": True}
+    assert lights.methods["light.tray_1"] == {"white": "xy"}
+    assert not next(c for c in res["cards"] if c["dashboard"] == "lovelace")["methods_missing"]
+    # Lights that already have one keep it.
+    await lights.async_set_method("light.slats", "hs", False)
+    await client.send_json({"id": 3, "type": f"{DOMAIN}/migration/import_methods"})
+    await client.receive_json()
+    assert lights.methods["light.slats"] == {"white": "hs"}
+
+
+async def test_ha_scenes_listed_and_copied_into_a_draft(theater, hass_ws_client):
+    hass = theater.hass
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": f"{DOMAIN}/state"})
+    st = (await client.receive_json())["result"]
+    steel = next(s for s in st["ha_scenes"] if s["entity_id"] == "scene.steel_blue")
+    assert steel["lights"] == 1
+    await client.send_json({"id": 2, "type": f"{DOMAIN}/scenes/from_yaml", "entity_id": "scene.steel_blue"})
+    d = (await client.receive_json())["result"]["draft"]
+    assert d["name"] == "Steel Blue" and d["lights"]["light.floor"]["brightness"] == 255
+    await client.send_json({"id": 3, "type": f"{DOMAIN}/scenes/from_yaml", "entity_id": DINNER})  # a Z2M scene: opaque
+    assert not (await client.receive_json())["success"]

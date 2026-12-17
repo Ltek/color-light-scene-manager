@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.17.17
+
+- **Favorites → Make a Color Entity** (Lights tab): a favorite becomes a Color Entity in the Palette, with its colour
+  or white and its brightness; then you choose whether the favorite goes.
+
 ## v2026.12.17.16
 
 - **Everything the card used to manage is on the integration's page now**, and the card's editor points there:

@@ -3,7 +3,7 @@
 // them into scenes.yaml, compare each with its copy, and keep the results. Scene Groups: a set of lights and the
 // scenes that replace each other on them; the page edits them and shows which scene each is in, and why. Plain JS,
 // no build step.
-// Version: v2026.12.17.16
+// Version: v2026.12.17.17
 
 const DOMAIN = "color_light_manager";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -937,6 +937,7 @@ Object.assign(ColorLightManagerPanel.prototype, {
         <span class="sw big" style="background:${targetCss({ state: "on", ...f.value })}"></span>
         <input data-fn="${esc(f.id)}" value="${esc(f.name)}">
         <span class="acticons">${ICON_BTN("f-up", "mdi:chevron-up", "Up", f.id, "", i ? "" : "disabled")}${ICON_BTN("f-down", "mdi:chevron-down", "Down", f.id, "", i < arr.length - 1 ? "" : "disabled")}
+        ${ICON_BTN("f-make", "mdi:palette-swatch-variant", "Make a Color Entity from this colour", f.id)}
         ${ICON_BTN("f-delete", "mdi:trash-can-outline", "Delete", f.id, "danger")}</span></div>`).join("");
     return `<div class="hc"><div class="fold-title">Send Methods</div>
         <div class="fold-intro muted">How each light's controller wants a white sent. Used for everything this integration sends (scenes,
@@ -945,8 +946,8 @@ Object.assign(ColorLightManagerPanel.prototype, {
         <div class="rowsbox">${rows || `<div class="pad muted">No lights match.</div>`}${shown.length > 200 ? `<div class="pad muted">${shown.length - 200} more: search to narrow.</div>` : ""}</div></div>
       ${this._renderPalette(st)}
       <div class="hc"><div class="fold-title">Favorites</div>
-        <div class="fold-intro muted">Colours saved from the card, shared by every device and user. The card's ★ saves one; a card
-          moves the Favorites a browser had saved with the old card here the first time it loads there.</div>
+        <div class="fold-intro muted">Colours to try out, shared by every device and user. The card's ★ saves one. When you like one, make it a
+          Color Entity (<ha-icon icon="mdi:palette-swatch-variant" style="--mdc-icon-size:16px"></ha-icon>) so buttons and scenes can use it.</div>
         <div class="listhead pad0"><input type="color" data-fadd="c" value="#ffb347"><button class="addbtn" data-act="f-add"><ha-icon icon="mdi:plus"></ha-icon>Favorite</button></div>
         <div class="rowsbox">${favs || `<div class="pad muted">No favorites yet.</div>`}</div></div>`;
   },
@@ -1028,6 +1029,29 @@ Object.assign(ColorLightManagerPanel.prototype, {
       catch (err) { this._msg = { err: true, text: `${name} not made: ${err?.message || err}` }; }
       setTimeout(() => this._reload(), 600); this._render();
     }
+  },
+  // A favorite becomes a Color Entity in the Palette (its colour or white, and its brightness); then, if you say so,
+  // the favorite goes.
+  async _favToColor(id) {
+    const f = (this._state.favorites || []).find((x) => x.id === id);
+    if (!f) return;
+    const v = f.value || {};
+    const k = v.color_temp_kelvin ?? v.color_kelvin;
+    const name = (prompt("Name of the new Color Entity:", f.name || "") || "").trim();
+    if (!name) return;
+    const rgb = v.rgb_color || (k != null ? kelvinRgb(k).map(clamp255) : v.xy_color ? xyRgb(...v.xy_color).map(clamp255) : v.hs_color ? hsRgb(...v.hs_color).map(clamp255) : [255, 255, 255]);
+    this._msg = { text: `Making ${name}…` }; this._render();
+    try {
+      const eid = await this._createColor(name, rgb);
+      if (eid && (k != null || v.xy_color || v.hs_color || v.brightness != null)) {
+        const data = { entity_id: eid, ...(k != null ? { color_temp_kelvin: Math.round(k) } : v.xy_color ? { xy_color: v.xy_color } : v.hs_color ? { hs_color: v.hs_color } : { rgb_color: rgb }),
+          ...(v.brightness != null ? { brightness: v.brightness } : {}) };
+        await this._hass.callService(eid.split(".")[0], "set_color", data).catch(() => {});
+      }
+      this._msg = { text: `Made ${eid || name} in the Palette.` };
+      if (confirm(`${eid || name} is in the Palette. Remove the favorite "${f.name}"?`)) { this._send({ type: "favorites/delete", data: { favorite: id } }); return; }
+    } catch (err) { this._msg = { err: true, text: `${name} not made: ${err?.message || err}` }; }
+    setTimeout(() => this._reload(), 600); this._render();
   },
   // The Color helper's config flow (Settings → Helpers → Color does the same): name + "chromatic", then the colour.
   async _createColor(name, rgb) {
@@ -1139,6 +1163,7 @@ Object.assign(ColorLightManagerPanel.prototype, {
       this._send({ type: "favorites/add", data: { name: hex(rgb), value: { rgb_color: rgb } } }); return;
     }
     if (act === "f-delete") { this._send({ type: "favorites/delete", data: { favorite: id } }); return; }
+    if (act === "f-make") { this._favToColor(id); return; }
     const i = favs.indexOf(id);
     if (act === "f-up" && i > 0) { [favs[i - 1], favs[i]] = [favs[i], favs[i - 1]]; this._send({ type: "favorites/order", data: { ids: favs } }); }
     if (act === "f-down" && i >= 0 && i < favs.length - 1) { [favs[i + 1], favs[i]] = [favs[i], favs[i + 1]]; this._send({ type: "favorites/order", data: { ids: favs } }); }

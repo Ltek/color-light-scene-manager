@@ -14,14 +14,14 @@
 // Based on Color Light & Scene Manager Card v2026.11.27.294 (Ltek/color-light-manager-card); config
 // keys unchanged, so a card's YAML moves over by changing its type.
 //
-// Version: v2026.12.17.23
+// Version: v2026.12.17.24
 //
 // Author:  LTek
 // Source:  https://github.com/Ltek/color-light-scene-manager
 //
 // ============================================================================
 
-const BUILD_NUMBER = 'v2026.12.17.23';
+const BUILD_NUMBER = 'v2026.12.17.24';
 const CARD_TAG = 'color-light-scene-card';
 const LOG_PREFIX = '[ColorLightSceneCard]';
 let DEBUG = false;

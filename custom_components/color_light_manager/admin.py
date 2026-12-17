@@ -278,7 +278,36 @@ async def _m_link_group(hass, msg):
     await m.async_save_group({**g.group, "imported_from": msg["helper"]})
 
 
+async def _sx_load(hass, msg):
+    from .scenes_index import async_load  # noqa: PLC0415
+
+    return {"draft": await async_load(hass, msg["key"])}
+
+
+async def _sx_save(hass, msg):
+    from .scenes_index import async_save  # noqa: PLC0415
+
+    return {"saved_where": await async_save(hass, msg["target"], msg["name"], msg.get("icon"), msg["lights"])}
+
+
+async def _sx_delete(hass, msg):
+    from .scenes_index import async_delete  # noqa: PLC0415
+
+    await async_delete(hass, msg["key"])
+
+
+async def _sx_play(hass, msg):
+    from .scenes_index import async_play  # noqa: PLC0415
+
+    await async_play(hass, msg["key"])
+
+
 BUILDER_COMMANDS = [
+    _cmd("scenes/load", {vol.Required("key"): str}, _sx_load),
+    _cmd("scenes/save_in_place", {vol.Required("target"): dict, vol.Required("name"): str, vol.Optional("icon"): vol.Any(None, str),
+                                  vol.Required("lights"): dict}, _sx_save),
+    _cmd("scenes/delete_any", {vol.Required("key"): str}, _sx_delete),
+    _cmd("scenes/play", {vol.Required("key"): str}, _sx_play),
     _cmd("migration/link_group", {vol.Required("helper"): str, vol.Required("group"): str}, _m_link_group),
     _cmd("fixtures/save", {vol.Required("profile"): dict}, _fx_save),
     _cmd("fixtures/delete", {vol.Required("profile"): str}, _fx_delete),
@@ -336,6 +365,15 @@ def ha_scenes(hass: HomeAssistant) -> list[dict[str, Any]]:
     return sorted(out, key=lambda x: x["name"].lower())
 
 
+def _all_scenes(hass: HomeAssistant) -> list[dict[str, Any]]:
+    from .scenes_index import all_scenes  # noqa: PLC0415
+
+    try:
+        return all_scenes(hass)
+    except HomeAssistantError:
+        return []
+
+
 def cards_state(hass: HomeAssistant) -> list[dict[str, Any]]:
     """Every card, with where each thing it used went (the Migration tab)."""
     copies, groups = _jobs(hass).copies, _groups(hass)
@@ -390,6 +428,7 @@ def state(hass: HomeAssistant) -> dict[str, Any]:
         "cards": cards_state(hass),
         "designs": hass.data.get(DATA_ADMIN, {}).get("designs").summary() if hass.data.get(DATA_ADMIN, {}).get("designs") else [],
         "ha_scenes": ha_scenes(hass),
+        "all_scenes": _all_scenes(hass),
     }
 
 

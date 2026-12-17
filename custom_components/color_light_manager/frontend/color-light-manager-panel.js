@@ -3,7 +3,7 @@
 // them into scenes.yaml, compare each with its copy, and keep the results. Scene Groups: a set of lights and the
 // scenes that replace each other on them; the page edits them and shows which scene each is in, and why. Plain JS,
 // no build step.
-// Version: v2026.12.17.23
+// Version: v2026.12.17.24
 
 const DOMAIN = "color_light_manager";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -110,6 +110,7 @@ class ColorLightManagerPanel extends HTMLElement {
     if (act === "lights") { this._open.has(scene) ? this._open.delete(scene) : this._open.add(scene); this._render(); return; }
     if (act === "msg-close") { this._msg = null; this._render(); return; }
     if (act === "run") { this._send({ type: "run", data: { action: v, ...(scene ? { scene } : {}) } }); return; }
+    if (act.startsWith("sx-")) { this._sxClick(act, b); return; }
     if (act.startsWith("s-")) { this._sceneClick(act, b); return; }
     if ((act.startsWith("l-") && act !== "l-chip" && act !== "l-chips-clear") || act.startsWith("f-")) { this._lightsClick(act, b); return; }
     if (act.startsWith("p-")) { this._paletteClick(act, b); return; }
@@ -177,6 +178,7 @@ class ColorLightManagerPanel extends HTMLElement {
   _onInput(e) {
     if (e.target.dataset?.sf) { this._sceneField(e.target, false); return; }
     if (e.target.dataset?.lf) { this._lightsFilter(e.target); return; }
+    if (e.target.dataset?.sxq) { this._sq = e.target.value; clearTimeout(this._sqT); this._sqT = setTimeout(() => { this._render(); const i = this._root.querySelector('[data-sxq]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 200); return; }
     if ((e.target.dataset?.xm || e.target.dataset?.xp || e.target.dataset?.cal) && e.target.type !== "checkbox" && e.target.tagName !== "SELECT") { this._fxInput(e.target); return; }
     if (e.target.dataset?.pn === "name") { this._pname = e.target.value; return; }
     if (e.target.dataset?.dz === "name" && this._ddraft) { this._ddraft.name = e.target.value; this._syncDesignSave(); return; }
@@ -351,7 +353,7 @@ class ColorLightManagerPanel extends HTMLElement {
     if (!st) body = `<div class="muted pad">Loading…</div>`;
     else if (st.error) body = `<div class="hc"><div class="pad">${esc(st.error)}</div></div>`;
     else if (this._tab === "groups") body = this._draft ? this._renderEditor(st) : this._renderGroups(st);
-    else if (this._tab === "scenes") body = this._sdraft ? this._renderSceneEditor(st) : this._renderScenes2(st) + this._renderHaScenes(st);
+    else if (this._tab === "scenes") body = this._sdraft ? this._renderSceneEditor(st) : this._renderAllScenes(st);
     else if (this._tab === "lights") body = this._renderLights(st);
     else if (this._tab === "designs") body = this._ddraft ? this._renderDesigner(st) : this._renderDesigns(st);
     else body = this._renderRunning(st) + this._renderCards(st) + this._renderProposals(st) + this._renderScenes(st, busy) + this._renderResults(st);
@@ -853,6 +855,60 @@ Object.assign(ColorLightManagerPanel.prototype, {
       ${list || `<div class="hc"><div class="pad muted">No scenes made here yet. Zigbee2MQTT and scenes.yaml scenes can be added to a Scene Group as they are.</div></div>`}`;
   },
 
+  // ---------------------------------------------------------------- Scenes: every scene, one list
+  _renderAllScenes(st) {
+    const all = st.all_scenes || [];
+    const SRC = { builder: ["Scene Builder", "mdi:palette"], z2m: ["Zigbee2MQTT", "mdi:zigbee"], yaml: ["scenes.yaml", "mdi:file-document-outline"],
+      copy: ["HA copy", "mdi:content-copy"], other: ["Other", "mdi:puzzle-outline"] };
+    const chips = this._schips ||= new Set();
+    const q = (this._sq || "").toLowerCase().split(/\s+/).filter(Boolean);
+    const shown = all.filter((x) => (!chips.size || chips.has(x.source)) && q.every((w) => `${x.name} ${x.entity_id || ""} ${x.group || ""}`.toLowerCase().includes(w)));
+    const count = (k) => all.filter((x) => x.source === k).length;
+    const chipRow = Object.entries(SRC).filter(([k]) => count(k)).map(([k, [l]]) => `<button class="fchip ${chips.has(k) ? "on" : ""}" data-act="sx-chip" data-v="${k}">${l} <span class="muted">${count(k)}</span></button>`).join("");
+    const rows = shown.map((x) => {
+      const [l, icon] = SRC[x.source];
+      const detail = [x.entity_id ? `<code>${esc(x.entity_id)}</code>` : `<span class="muted">no entity in Home Assistant</span>`,
+        x.source === "z2m" ? `group ${esc(x.group)} · scene ${x.scene_id}` : "", `${x.lights} light${x.lights === 1 ? "" : "s"}`,
+        x.others ? `${x.others} other entit${x.others === 1 ? "y" : "ies"}` : "",
+        x.source === "z2m" ? (x.learned ? `<span class="ok">✓ learned</span>` : `<span class="warntxt">not learned</span>`) : "",
+        x.part_of ? `part of the Scene Builder scene ${esc(x.part_of)}` : ""].filter(Boolean).join(" · ");
+      return `<div class="lrow3"><ha-icon icon="${esc(x.icon || icon)}"></ha-icon>
+        <div class="linfo"><div>${esc(x.name)} <span class="tchip src-${x.source}">${l}</span></div><div class="muted small">${detail}</div></div>
+        <div class="lctl acticons">${ICON_BTN("sx-play", "mdi:play", "Start it", "", "", `data-k="${esc(x.key)}"`)}
+          ${x.editable ? ICON_BTN("sx-edit", "mdi:pencil", x.source === "z2m" ? "Edit (stored again in Zigbee2MQTT)" : x.source === "yaml" ? "Edit (written back to scenes.yaml)" : "Edit", "", "", `data-k="${esc(x.key)}"`) : ""}
+          ${x.editable && x.source !== "builder" ? ICON_BTN("sx-copy", "mdi:content-duplicate", "Copy into a new Scene Builder scene", "", "", `data-k="${esc(x.key)}"`) : ""}
+          ${["builder", "yaml", "z2m"].includes(x.source) && !x.part_of ? ICON_BTN("sx-delete", "mdi:trash-can-outline", "Delete", "", "danger", `data-k="${esc(x.key)}" data-name="${esc(x.name)}" data-src="${x.source}"`) : ""}</div></div>`;
+    }).join("");
+    return `<div class="intro muted">Every scene in Home Assistant, from wherever it comes: made here (Scene Builder), stored in Zigbee2MQTT groups,
+      Home Assistant's own (<code>${esc(st.scenes_file || "scenes.yaml")}</code>) and other integrations'. Edit one where it lives: a Zigbee2MQTT scene
+      is stored again in its group (its lights change while it saves), a <code>scenes.yaml</code> scene is written back. Scenes made here are applied in
+      parts: Zigbee2MQTT groups together, the other lights one by one.${st.z2m?.available ? "" : ` <b>Zigbee2MQTT isn't reachable over MQTT</b>, so its scenes aren't listed.`}</div>
+      <div class="listhead"><button class="addbtn" data-act="s-new"><ha-icon icon="mdi:plus"></ha-icon>Scene</button><span class="grow"></span>
+        <input data-sxq="q" value="${esc(this._sq || "")}" placeholder="Search scenes"></div>
+      ${chipRow ? `<div class="chiprow pad0"><span class="muted">Source</span>${chipRow}${chips.size ? `<button class="btn small" data-act="sx-chips-clear">All</button>` : ""}</div>` : ""}
+      <div class="hc"><div class="rowsbox">${rows || `<div class="pad muted">${all.length ? "No scenes match." : "No scenes yet."}</div>`}</div></div>`;
+  },
+  async _sxClick(act, b) {
+    const k = b.dataset.k;
+    if (act === "sx-chip") { const v = b.dataset.v; this._schips ||= new Set(); this._schips.has(v) ? this._schips.delete(v) : this._schips.add(v); this._render(); return; }
+    if (act === "sx-chips-clear") { this._schips = new Set(); this._render(); return; }
+    if (act === "sx-play") { this._send({ type: "scenes/play", data: { key: k } }); return; }
+    if (act === "sx-delete") {
+      const why = { z2m: "It's removed from the Zigbee2MQTT group (the bulbs forget it); its entity goes.", yaml: `It's taken out of ${this._state.scenes_file || "scenes.yaml"} (a backup is beside it).`, builder: "Its entity goes, and what it stored in Zigbee2MQTT is removed." }[b.dataset.src] || "";
+      if (confirm(`Delete the scene "${b.dataset.name}"? ${why}\n\nScene Groups and automations that use it stop finding it.`)) this._send({ type: "scenes/delete_any", data: { key: k } });
+      return;
+    }
+    if (act === "sx-edit" || act === "sx-copy") {
+      try {
+        const d = (await this._hass.callWS({ type: `${DOMAIN}/scenes/load`, key: k })).draft;
+        if (act === "sx-copy") { this._sdraft = { name: `${d.name} (copy)`, icon: d.icon || "", lights: clone(d.lights) }; this._sdraftBase = null; }
+        else { this._sdraft = clone({ ...(d.id ? { id: d.id } : {}), target: d.target, name: d.name, icon: d.icon || "", lights: d.lights }); this._sdraftBase = JSON.stringify(this._sdraft); }
+        this._msg = d.target?.kind === "z2m" && d.target.values === "now" && act === "sx-edit" ? { text: "This scene isn't learned, so the values shown are what the lights show now. Start the scene first and Capture, or Learn it on the Migration tab." } : null;
+        this._scenePlan();
+      } catch (err) { this._msg = { err: true, text: err?.message || String(err) }; this._render(); }
+    }
+  },
+
   _sceneDirty() { return !this._sdraftBase || JSON.stringify(this._sdraft) !== this._sdraftBase; },
   _sceneSaveBtn() {
     const dirty = this._sceneDirty();
@@ -869,6 +925,8 @@ Object.assign(ColorLightManagerPanel.prototype, {
 
   _renderSceneEditor(st) {
     const d = this._sdraft;
+    const tgt = d.target || { kind: "builder" };
+    const fixed = tgt.kind === "z2m";   // a Zigbee2MQTT scene holds exactly its group's lights
     const lights = this._entities("light").filter((e) => !Array.isArray(this._hass.states[e]?.attributes?.entity_id));
     const pal = st.palette || [];
     const rows = Object.entries(d.lights).map(([eid, t]) => {
@@ -887,25 +945,28 @@ Object.assign(ColorLightManagerPanel.prototype, {
           ${mode === "white" ? `<label class="nums"><input type="number" min="1500" max="9000" step="50" data-sf="kelvin" data-e="${esc(eid)}" value="${t.color_temp_kelvin ?? 2700}"> K</label>` : ""}
           ${mode === "colour" ? `<input type="color" data-sf="colour" data-e="${esc(eid)}" value="${colour}">` : ""}
           ${mode === "palette" ? `<select data-sf="palette" data-e="${esc(eid)}"><option value="">Pick a colour…</option>${pal.map((p) => `<option value="${esc(p.entity_id)}" ${p.entity_id === t.color_entity ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>` : ""}` : "<span></span><span></span><span></span>"}
-        ${ICON_BTN("s-rm", "mdi:trash-can-outline", "Remove this light", "", "danger", `data-e="${esc(eid)}"`)}
+        ${fixed ? "<span></span>" : ICON_BTN("s-rm", "mdi:trash-can-outline", "Remove this light", "", "danger", `data-e="${esc(eid)}"`)}
       </div>`;
     }).join("");
-    const plan = this._splan;
+    const plan = tgt.kind === "builder" ? this._splan : null;
     const planHtml = !plan ? "" : `<div class="plan">${plan.z2m.map((g) => `<span class="part z2m">${esc(g.group)}: ${g.lights.length} together (one group command)</span>`).join("")}
       ${plan.ha.length ? `<span class="part ha">${plan.ha.length} one by one: ${plan.ha.map((e) => esc(this._fn(e))).join(", ")}</span>` : ""}</div>
       ${plan.z2m.length ? `<div class="muted">Saving sets the ${plan.z2m.map((g) => esc(g.group)).join(" and ")} lights to these values, then stores them in the bulbs.</div>` : ""}`;
     return `<div class="hc">
-      <div class="fold-title">${d.id ? "Edit Scene" : "New Scene"}<span class="grow"></span>
+      <div class="fold-title">${tgt.kind === "z2m" ? `Edit Zigbee2MQTT scene <span class="muted">· group ${esc(tgt.group)}, scene ${tgt.scene_id}</span>` : tgt.kind === "yaml" ? `Edit scenes.yaml scene <span class="muted">· <code>${esc(tgt.entity_id)}</code></span>` : d.id ? "Edit Scene" : "New Scene"}<span class="grow"></span>
         <button class="btn" data-act="s-cancel">Cancel</button>${this._sceneSaveBtn()}</div>
       <div class="rowsbox">
-        <div class="srow"><div class="sinfo"><div class="stitle">Name</div><div class="sdesc">Also names its entity (Movie Night → <code>scene.movie_night</code>).</div></div>
+        ${tgt.kind === "z2m" ? `<div class="srow wide"><div class="sinfo"><div class="sdesc">Saving sets the group's lights to these values, lets them settle, then stores them in the bulbs
+          again under the same scene (its entity, Scene Groups and automations keep working). A Zigbee2MQTT scene holds exactly its group's lights.</div></div></div>` : ""}
+        ${tgt.kind === "yaml" ? `<div class="srow wide"><div class="sinfo"><div class="sdesc">Saving writes the lights back to <code>${esc(this._state.scenes_file || "scenes.yaml")}</code>${tgt.others?.length ? `; its other entities (${tgt.others.map(esc).join(", ")}) are kept as they are` : ""}, and reloads the scenes.</div></div></div>` : ""}
+        <div class="srow"><div class="sinfo"><div class="stitle">Name</div><div class="sdesc">${tgt.kind === "builder" ? "Also names its entity (Movie Night → <code>scene.movie_night</code>)." : "Its entity id stays the same."}</div></div>
           <div class="sctl"><input data-sf="name" value="${esc(d.name)}" placeholder="Movie Night"></div></div>
         <div class="srow"><div class="sinfo"><div class="stitle">Icon</div></div>
           <div class="sctl"><input data-sf="icon" value="${esc(d.icon || "")}" placeholder="mdi:palette"></div></div>
         <div class="srow wide"><div class="sinfo"><div class="stitle">Lights</div><div class="sdesc">Each light's value in the scene.
           <b>Capture</b> takes what the lights are doing now; <b>Show on the lights</b> sends these values without saving.</div></div>
           <div class="sctl">${rows || `<div class="muted">No lights yet</div>`}
-            <input data-f-s="add" list="clm-blights" placeholder="Add a light: type to search"><datalist id="clm-blights">${lights.map((e) => `<option value="${esc(e)}">${esc(this._fn(e))}</option>`).join("")}</datalist>
+            ${fixed ? "" : `<input data-f-s="add" list="clm-blights" placeholder="Add a light: type to search">`}<datalist id="clm-blights">${lights.map((e) => `<option value="${esc(e)}">${esc(this._fn(e))}</option>`).join("")}</datalist>
             <div class="bar0 btnrow"><button class="btn small" data-act="s-capture" ${Object.keys(d.lights).length ? "" : "disabled"}><ha-icon icon="mdi:camera-outline"></ha-icon>Capture</button>
               <button class="btn small" data-act="s-try" ${Object.keys(d.lights).length ? "" : "disabled"}><ha-icon icon="mdi:lightbulb-on-outline"></ha-icon>Show on the lights</button></div>
             ${planHtml}</div></div>
@@ -955,8 +1016,16 @@ Object.assign(ColorLightManagerPanel.prototype, {
     if (act === "s-save") {
       if (Object.values(d.lights).some((t) => t.color_entity === "")) { this._msg = { err: true, text: "Pick a palette colour for every light set to Palette." }; this._render(); return; }
       this._sbusy = true; this._syncSceneSave();
+      if (d.target && d.target.kind !== "builder") {
+        try {
+          const r = await this._hass.callWS({ type: `${DOMAIN}/scenes/save_in_place`, target: d.target, name: d.name, icon: d.icon || null, lights: this._cleanLights(d.lights) });
+          this._state = r; this._sdraftBase = JSON.stringify(this._sdraft); this._msg = { text: d.target.kind === "z2m" ? "Stored in Zigbee2MQTT." : "Written to scenes.yaml." };
+        } catch (err) { this._msg = { err: true, text: err?.message || String(err) }; }
+        this._sbusy = false; this._render(); return;
+      }
       try {
-        const r = await this._hass.callWS({ type: `${DOMAIN}/scenes/save`, scene: { ...d, lights: this._cleanLights(d.lights) } });
+        const { target, ...scene } = d;
+        const r = await this._hass.callWS({ type: `${DOMAIN}/scenes/save`, scene: { ...scene, lights: this._cleanLights(d.lights) } });
         this._state = r;
         const sc = r.built.find((x) => x.id === r.saved_scene);
         this._sdraft = clone({ id: sc.id, name: sc.name, icon: sc.icon || "", lights: sc.lights });

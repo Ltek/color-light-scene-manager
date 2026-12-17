@@ -1,5 +1,20 @@
 # Changelog
 
+## v2026.12.17.24
+
+- **Scenes tab: every scene in one list**, with a chip for where each comes from (Scene Builder, Zigbee2MQTT,
+  scenes.yaml, HA copy, other), source filter chips with counts, and search. Each can be started; Zigbee2MQTT scenes
+  show their group, scene id and whether they're learned (ones with no entity in Home Assistant are listed too).
+- **Edit a scene where it lives:**
+  - **Zigbee2MQTT**: its group's lights are set to the values, left to settle, then stored again under the same scene
+    id (`scene_store`), so its entity, Scene Groups and automations keep working. The values are kept as the scene's
+    learned values, so its Scene Group matches it. It holds exactly its group's lights. Opening one that isn't learned
+    shows what the lights show now.
+  - **scenes.yaml**: the lights are written back (its other entities kept) and the scenes reloaded.
+  - **Scene Builder**: as before.
+- **Copy into a new Scene Builder scene**, and **Delete** (Zigbee2MQTT: `scene_remove` in its group; scenes.yaml: taken
+  out of the file, with a backup) for each.
+
 ## v2026.12.17.23
 
 - **Layout Board** (designer): a design can place its parts on a grid instead of one under another: sections, single

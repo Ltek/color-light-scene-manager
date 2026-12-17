@@ -1,5 +1,14 @@
 # Changelog
 
+## v2026.12.17.15
+
+- **The card loads on pages opened before it was there.** A small loader on every page (an extra frontend module)
+  loads the card where a dashboard says "Custom element doesn't exist: color-light-scene-card" (a page kept open
+  through the install or a restart); Home Assistant then draws the card by itself. It loads the resource's own
+  file, so the card never loads twice. Pages opened before this build still need one reload.
+- **A page reloads itself once when Home Assistant has a newer build** than the card it runs (after an update and
+  restart with the page left open), as Plex Center does.
+
 ## v2026.12.17.14
 
 - **The Color Light & Scene Card ships with the integration** (`custom:color-light-scene-card`; the integration

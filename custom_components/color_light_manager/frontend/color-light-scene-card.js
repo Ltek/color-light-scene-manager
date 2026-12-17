@@ -14,14 +14,14 @@
 // Based on Color Light & Scene Manager Card v2026.11.27.294 (Ltek/color-light-manager-card); config
 // keys unchanged, so a card's YAML moves over by changing its type.
 //
-// Version: v2026.12.17.14
+// Version: v2026.12.17.15
 //
 // Author:  LTek
 // Source:  https://github.com/Ltek/color-light-scene-manager
 //
 // ============================================================================
 
-const BUILD_NUMBER = 'v2026.12.17.14';
+const BUILD_NUMBER = 'v2026.12.17.15';
 const CARD_NAME = 'Color Light & Scene Card';
 const CARD_TAG = 'color-light-scene-card';
 const LOG_PREFIX = '[ColorLightSceneCard]';
@@ -152,6 +152,15 @@ const favoritesService = new FavoritesService();
 // Favorites. home-assistant-js-websocket re-subscribes by itself after a reconnect.
 // Cards register ONE stable callback each (connectedCallback) and remove it on disconnect.
 const CLM_DOMAIN = 'color_light_manager';
+// Reload the page once per new version (sessionStorage remembers it), so a page that still runs an old copy after
+// an update gets the new one, without a loop if the browser keeps serving the old file.
+function clmReloadOnce(why) {
+  try { const k = `clsc-reloaded:${why}`; if (sessionStorage.getItem(k)) return false; sessionStorage.setItem(k, '1'); }
+  catch (e) { return false; }
+  console.info(LOG_PREFIX, `Home Assistant has ${why}; this page runs ${BUILD_NUMBER}: reloading`);
+  setTimeout(() => { try { location.reload(); } catch (e) { /* */ } }, 300);
+  return true;
+}
 const CLM_LINK = {
   state: null,
   _conn: null,
@@ -176,6 +185,10 @@ const CLM_LINK = {
   _got(msg) {
     const prev = this.state;
     this.state = msg || {};
+    // Home Assistant has a newer build than this page runs (updated, restarted, the page kept open): reload once.
+    // The card's version is always the integration's (release.sh keeps them in step).
+    const v = this.state.version ? `v${this.state.version}` : '';
+    if (v && v !== BUILD_NUMBER && clmReloadOnce(v)) return;
     const colors = this.state.last_colors || {};
     Object.keys(colors).forEach(id => {
       const hex = lightStateHex({ state: 'on', attributes: colors[id] || {} });

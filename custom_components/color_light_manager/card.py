@@ -27,10 +27,11 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
-from .const import CARD_FILE, CARD_URL, DOMAIN, LOCAL_CARD_URL, NAME, VERSION
+from .const import CARD_FILE, CARD_URL, DOMAIN, LOADER_FILE, LOADER_URL, LOCAL_CARD_URL, NAME, VERSION
 
 _LOGGER = logging.getLogger(__name__)
 CARD_PATH = Path(__file__).parent / "frontend" / CARD_FILE
+LOADER_PATH = Path(__file__).parent / "frontend" / LOADER_FILE
 DATA_CARD = f"{DOMAIN}_card"
 _CACHE: dict[str, tuple[float, bytes, str]] = {}
 SIGNAL_CARD_RELOADED = f"{DOMAIN}_card_reloaded"  # the integration was set up (again): cards ask afresh
@@ -155,15 +156,15 @@ def card_file(path: Path) -> tuple[bytes, str]:
 
 
 class SceneCardView(HomeAssistantView):
-    """GET the card's JavaScript (no login, like any Dashboard resource). `no-cache` + ETag, so every device asks
-    for a newer copy on each load and gets a quick 304 when nothing changed."""
+    """GET the card's (or the loader's) JavaScript (no login, like any Dashboard resource). `no-cache` + ETag, so
+    every device asks for a newer copy on each load and gets a quick 304 when nothing changed."""
 
-    url = CARD_URL
-    name = f"{DOMAIN}:card"
     requires_auth = False
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, url: str = CARD_URL, name: str = f"{DOMAIN}:card") -> None:
         self._path = path
+        self.url = url
+        self.name = name
 
     async def get(self, request: web.Request) -> web.Response:
         hass = request.app["hass"]
@@ -221,7 +222,11 @@ async def async_register_card(hass: HomeAssistant) -> None:
 
     The card is a Dashboard resource (Settings → Dashboards → Resources), the way cards normally load, so HA has it
     before a dashboard renders. Its URL changes with the build. Only when resources can't be edited (dashboards in
-    YAML mode, no Lovelace, an error) is it loaded as an extra frontend module instead; never both.
+    YAML mode, no Lovelace, an error) does the loader load it instead.
+
+    The loader (an extra frontend module, on every page) loads the card where a page has none: a page opened before
+    the resource was there, or before a restart changed its URL ("Custom element doesn't exist"). It imports the
+    resource's own URL, so the card is never loaded twice.
     """
     data = hass.data.setdefault(DATA_CARD, {})
     if not data.get("commands"):
@@ -245,25 +250,23 @@ async def async_register_card(hass: HomeAssistant) -> None:
 
         if not data.get("view"):
             hass.http.register_view(SceneCardView(CARD_PATH))
+            hass.http.register_view(SceneCardView(LOADER_PATH, LOADER_URL, f"{DOMAIN}:loader"))
             data["view"] = True
     except Exception as err:  # noqa: BLE001 - the integration still works without the card
         _LOGGER.warning("Color Light & Scene Card not served: %s", err)
         return
     try:
-        as_resource = await _register_resource(hass, url)
-    except Exception as err:  # noqa: BLE001
-        _LOGGER.warning("Could not add the card as a dashboard resource (%s); loading it as a frontend module", err)
-        as_resource = False
+        await _register_resource(hass, url)
+    except Exception as err:  # noqa: BLE001 - the loader still loads the card
+        _LOGGER.warning("Could not add the card as a dashboard resource (%s); the loader loads it instead", err)
     try:
-        if as_resource:
-            if data.get("url"):
-                frontend.remove_extra_js_url(hass, data["url"])
-                data["url"] = None
-            return
-        if data.get("url") != url:
-            if data.get("url"):
-                frontend.remove_extra_js_url(hass, data["url"])
-            frontend.add_extra_js_url(hass, url)
-            data["url"] = url
+        from urllib.parse import quote  # noqa: PLC0415
+
+        loader = f"{LOADER_URL}?v={VERSION}&m={bust}&card={quote(url, safe='/')}"
+        if data.get("loader") != loader:
+            if data.get("loader"):
+                frontend.remove_extra_js_url(hass, data["loader"])
+            frontend.add_extra_js_url(hass, loader)
+            data["loader"] = loader
     except Exception as err:  # noqa: BLE001 - no frontend (tests, safe mode)
-        _LOGGER.warning("Color Light & Scene Card not registered: %s", err)
+        _LOGGER.warning("Color Light & Scene Card loader not registered: %s", err)

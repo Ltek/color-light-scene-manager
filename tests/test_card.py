@@ -101,3 +101,8 @@ async def test_card_file_is_served_with_an_etag(tmp_path):
     assert card_mod.copy_to_www(str(www), path) is False  # www wasn't there: /local serves it from the next start
     assert (www / DOMAIN / CARD_FILE).read_bytes() == body
     assert card_mod.copy_to_www(str(www), path) is True
+
+
+async def test_loader_imports_the_card_url():
+    body, _ = card_mod.card_file(card_mod.LOADER_PATH)
+    assert b'searchParams.get("card")' in body and b'customElements.get("color-light-scene-card")' in body

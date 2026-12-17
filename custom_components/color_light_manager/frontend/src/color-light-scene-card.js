@@ -14,14 +14,14 @@
 // Based on Color Light & Scene Manager Card v2026.11.27.294 (Ltek/color-light-manager-card); config
 // keys unchanged, so a card's YAML moves over by changing its type.
 //
-// Version: v2026.12.17.22
+// Version: v2026.12.17.23
 //
 // Author:  LTek
 // Source:  https://github.com/Ltek/color-light-scene-manager
 //
 // ============================================================================
 
-const BUILD_NUMBER = 'v2026.12.17.22';
+const BUILD_NUMBER = 'v2026.12.17.23';
 const CARD_TAG = 'color-light-scene-card';
 const LOG_PREFIX = '[ColorLightSceneCard]';
 let DEBUG = false;
@@ -256,6 +256,61 @@ const CLM_LINK = {
     return { temperature_output_format: m.white || 'kelvin', effect_separate_call: !!m.effect_separate };
   },
 };
+
+// ============ LAYOUT BOARD ============
+// A design can place its parts on a grid (config.board) instead of one under another:
+//   board: { cols: 4, row_h: 48, gap: 8, stack_below: 420,
+//            items: [ { ref: 'section:<id>' | 'button:<preset id>' | 'areas', x, y, w, h, align } ] }
+// x / y are the column and row (from 0), w / h how many columns and rows the item spans, align its place inside
+// them (stretch / start / center / end). Rows are at least row_h tall and grow with what's in them. Below
+// stack_below px of card width every item takes the full width, in reading order (CSS container query: no JS).
+// A buttons section on the board arranges its own buttons (section.arrange): wrap-center, wrap-start, grid (with
+// arrange_cols), autofill (with arrange_min_w), even, row (one row, scrolls), column; arrange_gap; arrange_size
+// fill (its cells) or hug (its buttons). Parts the board doesn't place go below it, full width.
+const BOARD_ARRANGE = ['wrap-center', 'wrap-start', 'grid', 'autofill', 'even', 'row', 'column'];
+function boardOf(cfg) {
+  const b = cfg && cfg.board;
+  if (!b || b.enabled === false || !Array.isArray(b.items)) return null;
+  const cols = clamp(Math.round(Number(b.cols) || 4), 1, 12);
+  return {
+    cols, rowH: clamp(Number(b.row_h) || 48, 16, 400), gap: clamp(Number.isFinite(Number(b.gap)) ? Number(b.gap) : 8, 0, 64),
+    stackBelow: clamp(Number.isFinite(Number(b.stack_below)) ? Number(b.stack_below) : 420, 0, 3000),
+    items: b.items.filter(it => it && typeof it.ref === 'string').map(it => {
+      const w = clamp(Math.round(Number(it.w) || cols), 1, cols);
+      return { ...it, x: clamp(Math.round(Number(it.x) || 0), 0, cols - w), y: clamp(Math.round(Number(it.y) || 0), 0, 200),
+        w, h: clamp(Math.round(Number(it.h) || 1), 1, 40), align: ['start', 'center', 'end'].includes(it.align) ? it.align : 'stretch' };
+    }),
+  };
+}
+// A board made from the parts as they are: one full-width row each, in their order (the area buttons as one item).
+function boardFromSections(sections, displayOf) {
+  const items = []; let y = 0, areas = false;
+  sections.forEach(sec => {
+    if (displayOf(sec) === 'area_button') { if (!areas) { areas = true; items.push({ ref: 'areas', x: 0, y: y++, w: 4, h: 1 }); } return; }
+    if (displayOf(sec) === 'popover') { items.push({ ref: `section:${sec.id}`, x: 0, y: y++, w: 4, h: 1 }); return; }
+    items.push({ ref: `section:${sec.id}`, x: 0, y: y++, w: 4, h: 1 });
+  });
+  return { cols: 4, row_h: 40, gap: 8, stack_below: 420, items };
+}
+function boardArrangeCss(sel, sec) {
+  const a = BOARD_ARRANGE.includes(sec.arrange) ? sec.arrange : '';
+  if (!a) return '';
+  const gap = Number.isFinite(Number(sec.arrange_gap)) && sec.arrange_gap !== undefined && sec.arrange_gap !== '' ? `${clamp(Number(sec.arrange_gap), 0, 64)}px` : null;
+  const P = `${sel} .cpc-presets`;
+  const g = gap ? `gap:${gap} !important;` : '';
+  const fill = sec.arrange_size === 'hug' ? '' : `${sel}{height:100%;} ${sel} > .cpc-section-body, ${sel} .cpc-presets{height:100%;box-sizing:border-box;}`;
+  const btn = `${P} > *`;
+  switch (a) {
+    case 'wrap-center': return `${P}{display:flex !important;flex-wrap:wrap !important;justify-content:center !important;align-content:center !important;${g}} ${fill}`;
+    case 'wrap-start': return `${P}{display:flex !important;flex-wrap:wrap !important;justify-content:flex-start !important;align-content:center !important;${g}} ${fill}`;
+    case 'grid': return `${P}{display:grid !important;grid-template-columns:repeat(${clamp(Math.round(Number(sec.arrange_cols) || 2), 1, 12)},minmax(0,1fr)) !important;${g}} ${btn}{width:auto !important;max-width:none !important;} ${fill}`;
+    case 'autofill': return `${P}{display:grid !important;grid-template-columns:repeat(auto-fill,minmax(${clamp(Number(sec.arrange_min_w) || 110, 40, 600)}px,1fr)) !important;${g}} ${btn}{width:auto !important;max-width:none !important;} ${fill}`;
+    case 'even': return `${P}{display:flex !important;flex-wrap:nowrap !important;${g}} ${btn}{flex:1 1 0 !important;min-width:0 !important;max-width:none !important;} ${fill}`;
+    case 'row': return `${P}{display:flex !important;flex-wrap:nowrap !important;overflow-x:auto !important;${g}} ${btn}{flex:0 0 auto !important;} ${fill}`;
+    case 'column': return `${P}{display:flex !important;flex-direction:column !important;${g}} ${btn}{width:100% !important;max-width:none !important;} ${fill}`;
+  }
+  return '';
+}
 
 // ============ CARD DESIGN POINTER ============
 // A dashboard card that points at a design: `design` plus the settings kept on the dashboard card.
@@ -5395,7 +5450,83 @@ class ColorLightManagerCard extends HTMLElement {
   _sectionDisplay(section) {
     return section && section.type === 'buttons' && ['popover', 'area_button'].includes(section.display) ? section.display : '';
   }
+  _renderBoard(state, board) {
+    const secs = this._orderedSections();
+    const byId = new Map(secs.map(s => [s.id, s]));
+    const placed = new Set();
+    const cells = [];
+    let areaIdx = null;
+    this._areaRuns = [];
+    const areaSecs = secs.filter(sec => this._sectionDisplay(sec) === 'area_button');
+    const presets = new Map((this._config.presets || []).map(p => [p.id, p]));
+    const cellHtml = (it) => {
+      if (it.ref === 'areas') {
+        if (!areaSecs.length || areaIdx !== null) return null;
+        areaIdx = this._areaRuns.push(areaSecs.map(x => x.id)) - 1;
+        areaSecs.forEach(x => placed.add(x.id));
+        return this._renderAreaGrid(areaSecs, areaIdx);
+      }
+      if (it.ref.startsWith('section:')) {
+        const sec = byId.get(it.ref.slice(8));
+        if (!sec || placed.has(sec.id) || this._sectionDisplay(sec) === 'area_button') return null;
+        placed.add(sec.id);
+        const css = sec.type === 'buttons' ? boardArrangeCss(`.cpc-bitem .cpc-section[data-section-id="${sec.id}"]`, sec) : '';
+        return (css ? `<style>${css}</style>` : '') + (this._sectionDisplay(sec) === 'popover' ? this._renderPopoverStub(sec) : this._renderSection(sec, { state }));
+      }
+      if (it.ref.startsWith('button:')) {
+        const p = presets.get(it.ref.slice(7));
+        if (!p || p.hidden) return null;
+        const sec = this._sectionForPreset(p);
+        if (!sec) return null;
+        const stack = this._sectionButtonStack(sec);
+        const b = buttonMode(p) === 'tracker' ? this._renderTrackerButton(p, sec, stack)
+          : buttonMode(p) === 'light' ? this._renderLightButton(p, this._buttonStyleForPreset(stack, sec, p))
+            : this._renderPresetButton(p, this._buttonStyleForPreset(stack, sec, p));
+        // in a section wrapper, so the section's button style and press handling apply as in the section
+        return `${this._sectionButtonStyleCss(sec, this._sectionButtonStyle(sec))}<div class="cpc-section cpc-board-btn" data-section-id="${sec.id}"><div class="cpc-presets cpc-board-one">${b}</div></div>`;
+      }
+      return null;
+    };
+    board.items.forEach((it, i) => {
+      const html = cellHtml(it);
+      if (html === null) return;
+      const align = it.align === 'stretch' ? '' : `align-self:${it.align};`;
+      cells.push(`<div class="cpc-bitem" data-bi="${i}" style="grid-column:${it.x + 1} / span ${it.w};grid-row:${it.y + 1} / span ${it.h};--o:${it.y * 100 + it.x};${align}">${html}</div>`);
+    });
+    // What the board doesn't place goes below it, as it would without a board.
+    const rest = secs.filter(sec => !placed.has(sec.id) && !(this._sectionDisplay(sec) === 'area_button' && areaIdx !== null));
+    let tail = ''; let run = [];
+    const flush = () => { if (run.length) { tail += this._renderAreaGrid(run, this._areaRuns.push(run.map(x => x.id)) - 1); run = []; } };
+    rest.forEach(sec => {
+      const d = this._sectionDisplay(sec);
+      if (d === 'area_button') { run.push(sec); return; }
+      flush();
+      tail += d === 'popover' ? this._renderPopoverStub(sec) : this._renderSection(sec, { state });
+    });
+    flush();
+    const pops = secs.filter(sec => this._sectionDisplay(sec) && !sec.hidden).map(sec => this._renderPopHost(sec, state)).join('');
+    const css = `<style>
+      .cpc-board-wrap { container-type: inline-size; }
+      .cpc-board { display:grid; grid-template-columns:repeat(${board.cols}, minmax(0, 1fr)); grid-auto-rows:minmax(${board.rowH}px, auto); gap:${board.gap}px; align-items:stretch; }
+      .cpc-bitem { min-width:0; min-height:0; display:flex; flex-direction:column; }
+      .cpc-bitem > .cpc-section { flex:1 1 auto; min-width:0; }
+      .cpc-bitem .cpc-section.cpc-board-btn .cpc-presets.cpc-board-one { display:flex !important; grid-template-columns:none !important; height:100%; width:100%; margin:0; padding:0; }
+      .cpc-bitem .cpc-section.cpc-board-btn .cpc-presets.cpc-board-one > .cpc-preset-btn { flex:1 1 auto !important; width:100% !important; min-width:0 !important; max-width:none !important; margin:0 !important; }
+      ${board.stackBelow ? `@container (max-width: ${board.stackBelow}px) {
+        .cpc-board { grid-template-columns:1fr; grid-auto-rows:auto; }
+        .cpc-bitem { grid-column:auto !important; grid-row:auto !important; order:var(--o); }
+      }` : ''}
+    </style>`;
+    return `${css}<div class="cpc-board-wrap"><div class="cpc-board">${cells.join('')}</div></div>${tail}${pops}`;
+  }
   _renderSectionsBody(state) {
+    const board = boardOf(this._config);
+    if (board) {
+      // buttons placed on their own are left out of their sections (worked out before the sections render)
+      this._boardButtons = new Set(board.items.filter(it => it.ref.startsWith('button:')).map(it => it.ref.slice(7)));
+      return this._renderBoard(state, board);
+    }
+    this._boardButtons = null;
     const secs = this._orderedSections();
     let html = ''; let run = [];
     this._areaRuns = [];
@@ -5889,7 +6020,7 @@ class ColorLightManagerCard extends HTMLElement {
       const stack = this._sectionButtonStack(section);
       // tracker_hide_none: a Scene Tracker tile disappears while its group has no scene on (Off / None /
       // -none- / unavailable). Edit/preview safe: it still shows while the dashboard is being edited.
-      const visiblePresets = this._presetsForSection(section.id).filter(p => !p.hidden
+      const visiblePresets = this._presetsForSection(section.id).filter(p => !p.hidden && !(this._boardButtons && this._boardButtons.has(p.id))
         && !(p.tracker_hide_none && !this._editMode && buttonMode(p) === 'tracker' && !this._resolveAreaStatus(this._trackerArea(p)).isActive));
       if (section.source === 'on_now') {
         const body = this._wrapSectionBody(section, this._renderOnNowBody(section, layoutClass, stack));
@@ -10101,6 +10232,144 @@ class ColorLightManagerCardEditor extends HTMLElement {
   // ---- Scene Groups: create & manage input_select helpers (the scene-state helpers buttons bind
   // to and the Scene Tracker displays). Admin-only (HA restriction). YAML-defined helpers are shown
   // read-only. Uses this._sceneHelpers (loaded via input_select/list) reconciled with hass.states.
+  // ---- Layout Board: place the parts (sections, single buttons, the area buttons) on a grid ----
+  _boardParts() {
+    const secs = buildSections(this._config);
+    const order = Array.isArray(this._config.section_order) ? this._config.section_order : [];
+    const byId = new Map(secs.map(x => [x.id, x]));
+    const ordered = [...order.map(id => byId.get(id)).filter(Boolean), ...secs.filter(x => !order.includes(x.id))].filter(x => !x.hidden);
+    const disp = (x) => x && x.type === 'buttons' && ['popover', 'area_button'].includes(x.display) ? x.display : '';
+    return { secs: ordered, disp };
+  }
+  _boardRefName(ref) {
+    if (ref === 'areas') return 'Area buttons';
+    if (ref.startsWith('section:')) {
+      const x = buildSections(this._config).find(q => q.id === ref.slice(8));
+      if (!x) return `(missing section)`;
+      const kind = { buttons: 'Buttons', divider: 'Divider', sliders: 'Sliders', values: 'Values' }[x.type] || x.type;
+      return `${x.name || x.label || kind}${x.name || x.label ? ` · ${kind}` : ''}`;
+    }
+    const pr = (this._config.presets || []).find(q => q.id === ref.slice(7));
+    return pr ? `${(pr.name || '').trim() || pr.id} · button` : '(missing button)';
+  }
+  _renderBoardPanel() {
+    const b = this._config.board;
+    if (!b || !Array.isArray(b.items)) {
+      return `<div class="cpce-hint">Place the card's parts on a grid: sections, single buttons (an Off or a Scene Tracker beside the
+        others, for example) and the area buttons, each spanning as many columns and rows as you like. A buttons section on the board
+        arranges its own buttons (wrap, fixed columns, equal cells, one row, one column). Below a width you set, everything stacks in
+        reading order. Without a board, the parts go one under another, as now.</div>
+        <button class="cpce-create-preset-btn" id="cpce-board-on"><ha-icon icon="mdi:view-grid-plus-outline"></ha-icon> Use a layout board</button>`;
+    }
+    const bd = boardOf(this._config) || { cols: 4, rowH: 40, gap: 8, stackBelow: 420, items: [] };
+    const sel = this._boardSel;
+    const hit = (a, c) => a.x < c.x + c.w && c.x < a.x + a.w && a.y < c.y + c.h && c.y < a.y + a.h;
+    const clash = new Set();
+    bd.items.forEach((a, i) => bd.items.forEach((c, j) => { if (i < j && hit(a, c)) { clash.add(i); clash.add(j); } }));
+    const items = bd.items.map((it, i) => `<div class="cpce-bi${sel === i ? ' sel' : ''}${clash.has(i) ? ' clash' : ''}" data-bi="${i}" style="grid-column:${it.x + 1} / span ${it.w};grid-row:${it.y + 1} / span ${it.h};">
+        <span class="cpce-bi-name">${escapeHtml(this._boardRefName(it.ref))}</span><span class="cpce-bi-handle" data-bh="${i}" title="Drag to span more columns / rows"></span></div>`).join('');
+    const rows = Math.max(1, ...bd.items.map(it => it.y + it.h)) + 1;
+    const { secs, disp } = this._boardParts();
+    const used = new Set(bd.items.map(it => it.ref));
+    const free = [
+      ...(secs.some(x => disp(x) === 'area_button') && !used.has('areas') ? [['areas', 'Area buttons']] : []),
+      ...secs.filter(x => disp(x) !== 'area_button' && !used.has(`section:${x.id}`)).map(x => [`section:${x.id}`, this._boardRefName(`section:${x.id}`)]),
+    ];
+    const btns = (this._config.presets || []).filter(pr => pr.section_id !== '__none__' && !used.has(`button:${pr.id}`));
+    const it = sel !== null && sel !== undefined ? bd.items[sel] : null;
+    const sec = it && it.ref.startsWith('section:') ? buildSections(this._config).find(q => q.id === it.ref.slice(8)) : null;
+    const num = (k, v, min, max, extra = '') => `<input type="number" class="cpce-bi-f" data-k="${k}" min="${min}" max="${max}" value="${v}" ${extra}>`;
+    const arr = sec && sec.type === 'buttons' && disp(sec) !== 'popover' ? `
+      <div class="cpce-row"><label class="lbl">Arrange its buttons</label><select class="cpce-bi-a" data-k="arrange">
+        ${[['', 'As the section is set up'], ['wrap-center', 'Wrap, centred'], ['wrap-start', 'Wrap, from the start'], ['grid', 'Fixed columns'], ['autofill', 'Equal cells (fill the width)'], ['even', 'One row, even spacing'], ['row', 'One row, scroll'], ['column', 'One column']]
+          .map(([v, l]) => `<option value="${v}" ${(sec.arrange || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      ${sec.arrange === 'grid' ? `<div class="cpce-row"><label class="lbl">Columns</label><input type="number" class="cpce-bi-a" data-k="arrange_cols" min="1" max="12" value="${sec.arrange_cols || 2}"></div>` : ''}
+      ${sec.arrange === 'autofill' ? `<div class="cpce-row"><label class="lbl">Smallest cell</label><input type="number" class="cpce-bi-a" data-k="arrange_min_w" min="40" max="600" step="10" value="${sec.arrange_min_w || 110}"> px</div>` : ''}
+      ${sec.arrange ? `<div class="cpce-row"><label class="lbl">Gap</label><input type="number" class="cpce-bi-a" data-k="arrange_gap" min="0" max="64" value="${sec.arrange_gap ?? ''}" placeholder="as set"> px</div>
+      <div class="cpce-row"><label class="lbl">Size</label><select class="cpce-bi-a" data-k="arrange_size"><option value="" ${sec.arrange_size !== 'hug' ? 'selected' : ''}>Fill its cells</option><option value="hug" ${sec.arrange_size === 'hug' ? 'selected' : ''}>Hug its buttons</option></select></div>` : ''}` : '';
+    return `<div class="cpce-hint">Drag a part to move it, drag its corner to span more cells; tap one to set it up below. The preview
+        shows the real card. Parts not on the board go below it.</div>
+      <div class="cpce-row cpce-board-set">
+        <label>Columns ${num('cols', bd.cols, 1, 12, 'data-b="1"')}</label><label>Row height ${num('row_h', bd.rowH, 16, 400, 'data-b="1"')} px</label>
+        <label>Gap ${num('gap', bd.gap, 0, 64, 'data-b="1"')} px</label><label>Stack below ${num('stack_below', bd.stackBelow, 0, 3000, 'data-b="1" step="20"')} px</label></div>
+      <div class="cpce-board" id="cpce-board" style="grid-template-columns:repeat(${bd.cols},minmax(0,1fr));grid-template-rows:repeat(${rows},34px);--cols:${bd.cols};">${items}</div>
+      ${clash.size ? `<div class="cpce-hint" style="color:var(--warning-color,#ff9800);">Parts marked in orange share cells, so they're drawn over each other. Move one, or make it narrower.</div>` : ''}
+      <div class="cpce-row" style="gap:8px;flex-wrap:wrap;">
+        ${free.length ? `<select id="cpce-board-add-part"><option value="">+ Add a part…</option>${free.map(([v, l]) => `<option value="${escapeHtml(v)}">${escapeHtml(l)}</option>`).join('')}</select>` : ''}
+        ${btns.length ? `<select id="cpce-board-add-btn"><option value="">+ Place a button on its own…</option>${btns.map(pr => `<option value="button:${escapeHtml(pr.id)}">${escapeHtml((pr.name || '').trim() || pr.id)}</option>`).join('')}</select>` : ''}
+        <button class="cpce-mini-btn" id="cpce-board-reset" title="One part per row, in their order">Start over</button>
+        <button class="cpce-mini-btn" id="cpce-board-off" title="Back to one part under another (the board is removed)">Don't use a board</button></div>
+      ${it ? `<div class="cpce-sub-title">${escapeHtml(this._boardRefName(it.ref))}</div>
+        <div class="cpce-row cpce-board-set"><label>Column ${num('x', it.x + 1, 1, bd.cols)}</label><label>Row ${num('y', it.y + 1, 1, 200)}</label>
+          <label>Columns wide ${num('w', it.w, 1, bd.cols)}</label><label>Rows tall ${num('h', it.h, 1, 40)}</label>
+          <label>Align <select class="cpce-bi-f" data-k="align">${[['stretch', 'Fill'], ['start', 'Top'], ['center', 'Middle'], ['end', 'Bottom']].map(([v, l]) => `<option value="${v}" ${it.align === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+        ${arr}
+        <div class="cpce-row" style="gap:8px;"><button class="cpce-mini-btn" id="cpce-board-up" ${sel ? '' : 'disabled'}>Earlier in reading order</button>
+          <button class="cpce-mini-btn" id="cpce-board-remove" title="It goes below the board">Take off the board</button></div>` : ''}`;
+  }
+  _setBoard(board) { this._updateConfig({ board }); this._render(); }
+  _wireBoard() {
+    const on = this.querySelector('#cpce-board-on');
+    if (on) on.onclick = () => { const { secs, disp } = this._boardParts(); this._boardSel = null; this._setBoard(boardFromSections(secs, disp)); };
+    const el = this.querySelector('#cpce-board');
+    if (!el) return;
+    const cur = () => JSON.parse(JSON.stringify(this._config.board));
+    const off = this.querySelector('#cpce-board-off');
+    if (off) off.onclick = () => { const c = { ...this._config }; delete c.board; this._boardSel = null; this._config = c; this._fire(c); this._render(); };
+    const reset = this.querySelector('#cpce-board-reset');
+    if (reset) reset.onclick = () => { if (!confirm('Start the board over: one part per row, in their order?')) return; const { secs, disp } = this._boardParts(); const b = boardFromSections(secs, disp); const o = cur(); b.cols = o.cols; b.items.forEach(i => { i.w = o.cols || 4; }); this._boardSel = null; this._setBoard(b); };
+    const add = (v) => { if (!v) return; const b = cur(); const y = Math.max(0, ...b.items.map(i => (Number(i.y) || 0) + (Number(i.h) || 1))); b.items.push({ ref: v, x: 0, y, w: v.startsWith('button:') ? 1 : (Number(b.cols) || 4), h: 1 }); this._boardSel = b.items.length - 1; this._setBoard(b); };
+    const ap = this.querySelector('#cpce-board-add-part'); if (ap) ap.onchange = () => add(ap.value);
+    const ab = this.querySelector('#cpce-board-add-btn'); if (ab) ab.onchange = () => add(ab.value);
+    this.querySelectorAll('.cpce-board-set input[data-b]').forEach(inp => inp.onchange = () => { const b = cur(); const v = Number(inp.value); if (!Number.isFinite(v)) return; b[inp.dataset.k] = v; this._setBoard(b); });
+    this.querySelectorAll('.cpce-bi-f').forEach(inp => inp.onchange = () => {
+      const b = cur(), it = b.items[this._boardSel]; if (!it) return;
+      const k = inp.dataset.k;
+      if (k === 'align') { if (inp.value === 'stretch') delete it.align; else it.align = inp.value; }
+      else { const v = Number(inp.value); if (!Number.isFinite(v)) return; it[k] = (k === 'x' || k === 'y') ? Math.max(0, v - 1) : Math.max(1, v); }
+      this._setBoard(b);
+    });
+    this.querySelectorAll('.cpce-bi-a').forEach(inp => inp.onchange = () => {
+      const it = (this._config.board.items || [])[this._boardSel]; if (!it || !it.ref.startsWith('section:')) return;
+      const id = it.ref.slice(8), k = inp.dataset.k, raw = inp.value;
+      const sections = (this._config.sections || []).map(x => {
+        if (x.id !== id) return x;
+        const y = { ...x };
+        if (raw === '' || raw === undefined) delete y[k]; else y[k] = inp.type === 'number' ? Number(raw) : raw;
+        return y;
+      });
+      this._updateConfig({ sections }); this._render();
+    });
+    const up = this.querySelector('#cpce-board-up');
+    if (up) up.onclick = () => { const b = cur(), i = this._boardSel; if (!i) return; [b.items[i - 1], b.items[i]] = [b.items[i], b.items[i - 1]]; this._boardSel = i - 1; this._setBoard(b); };
+    const rm = this.querySelector('#cpce-board-remove');
+    if (rm) rm.onclick = () => { const b = cur(); b.items.splice(this._boardSel, 1); this._boardSel = null; this._setBoard(b); };
+    // drag to move / span (mouse and touch); the board saves on release
+    el.addEventListener('pointerdown', (e) => {
+      const box = e.target.closest('.cpce-bi'); if (!box) return;
+      const i = Number(box.dataset.bi), b = cur(), it = b.items[i];
+      const bd = boardOf({ board: b }); const nit = bd.items[i];
+      this._boardSel = i;
+      this.querySelectorAll('.cpce-bi.sel').forEach(x => x.classList.remove('sel')); box.classList.add('sel');
+      const r = el.getBoundingClientRect(), cw = r.width / bd.cols, ch = 34 + 4;
+      const d = { resize: !!e.target.closest('.cpce-bi-handle'), sx: e.clientX, sy: e.clientY, o: { ...nit }, moved: false };
+      el.setPointerCapture(e.pointerId);
+      const move = (ev) => {
+        const dx = Math.round((ev.clientX - d.sx) / cw), dy = Math.round((ev.clientY - d.sy) / ch);
+        if (dx || dy) d.moved = true;
+        if (d.resize) { it.w = clamp(d.o.w + dx, 1, bd.cols - d.o.x); it.h = clamp(d.o.h + dy, 1, 40); it.x = d.o.x; it.y = d.o.y; }
+        else { it.x = clamp(d.o.x + dx, 0, bd.cols - d.o.w); it.y = Math.max(0, d.o.y + dy); it.w = d.o.w; it.h = d.o.h; }
+        box.style.gridColumn = `${it.x + 1} / span ${it.w}`; box.style.gridRow = `${it.y + 1} / span ${it.h}`;
+      };
+      const upH = () => {
+        el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', upH); el.removeEventListener('pointercancel', upH);
+        if (d.moved) this._setBoard(b); else this._render();
+      };
+      el.addEventListener('pointermove', move); el.addEventListener('pointerup', upH); el.addEventListener('pointercancel', upH);
+      e.preventDefault();
+    });
+  }
+
   // The card's Scene Group: one of the integration's Scene Group selects. Scene buttons whose scene is
   // in the group start it through the group and are lit while the group is in it; Off for the card's
   // default lights turns the group off; colours and sliders go through the integration.
@@ -11861,6 +12130,15 @@ class ColorLightManagerCardEditor extends HTMLElement {
         .cpce-hr-prev { display:flex; align-items:center; gap:var(--ltek-sp-3); padding:var(--ltek-sp-3); border-radius:var(--ltek-r-md); background:#1a1a1a; }
         .cpce-hr-prev-sec { font-size:var(--ltek-fs-small); color:var(--secondary-text-color); margin-top:2px; }
         .cpce-btnstyle-layers.active { background:rgba(var(--rgb-primary-color,33,150,243),0.15); border-radius:var(--ltek-r-ctrl); }
+        .cpce-board { display:grid; gap:4px; margin:8px 0; padding:4px; border:1px dashed var(--divider-color,#555); border-radius:8px; touch-action:none; user-select:none;
+          background-image:linear-gradient(90deg, var(--divider-color,#333) 1px, transparent 1px); background-size:calc(100% / var(--cols)) 100%; }
+        .cpce-bi { position:relative; min-width:0; border:1px solid var(--divider-color,#555); border-radius:6px; background:var(--secondary-background-color,#2a2a2a); display:flex; align-items:center; padding:0 8px; cursor:grab; font-size:var(--ltek-fs-small); overflow:hidden; }
+        .cpce-bi.clash { border-color:var(--warning-color,#ff9800); }
+        .cpce-bi.sel { border-color:var(--primary-color); box-shadow:0 0 0 1px var(--primary-color); }
+        .cpce-bi-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; pointer-events:none; }
+        .cpce-bi-handle { position:absolute; right:0; bottom:0; width:12px; height:12px; background:var(--primary-color); border-radius:3px 0 6px 0; cursor:nwse-resize; }
+        .cpce-board-set { display:flex; flex-wrap:wrap; gap:6px 14px; }
+        .cpce-board-set input[type=number] { width:64px; }
         .cpce-epicks { display:flex; flex-direction:column; gap:2px; margin:4px 0 8px; max-height:260px; overflow-y:auto; border:1px solid var(--divider-color,#444); border-radius:8px; padding:2px; }
         .cpce-epicks .hit { display:flex; flex-direction:column; align-items:flex-start; gap:1px; text-align:left; padding:6px 8px; border:none; border-radius:6px; background:none; color:var(--primary-text-color); cursor:pointer; font:inherit; }
         .cpce-epicks .hit:hover, .cpce-epicks .hit:focus-visible { background:var(--secondary-background-color, rgba(255,255,255,.06)); }
@@ -12159,6 +12437,8 @@ ${this._libOnly ? `
         `)}
 
         <div class="cpce-group-divider"><ha-icon icon="mdi:view-dashboard-outline"></ha-icon>Sections</div>
+
+        ${this._section('mdi:view-grid-plus-outline', 'Layout Board', 'board', this._renderBoardPanel())}
 
         ${this._section('mdi:view-grid-outline', 'Section Layout &amp; Config', 'layout', `
           <div class="cpce-row cpce-add-actions" style="gap:8px; margin-bottom:6px; flex-wrap:nowrap;">
@@ -12855,6 +13135,7 @@ ${this._libOnly ? `
 
   _wireEvents() {
     this._wireEntPick();
+    this._wireBoard();
     const sgEl = this.querySelector('#cpce-scene-group');
     if (sgEl) sgEl.addEventListener('change', () => {
       const v = sgEl.value.trim();

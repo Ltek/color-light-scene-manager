@@ -1,5 +1,17 @@
 # Changelog
 
+## v2026.12.17.23
+
+- **Layout Board** (designer): a design can place its parts on a grid instead of one under another: sections, single
+  buttons (an Off or a Scene Tracker beside the others, say) and the area buttons, each spanning as many columns and
+  rows as you like. Drag a part to move it, drag its corner to span more cells, or type its column, row and size;
+  align it in its cells (fill, top, middle, bottom). Board settings: columns, row height, gap, and **stack below**: under
+  that card width every part takes the full width, in reading order.
+  - A buttons section on the board arranges its own buttons: wrap (centred or from the start), fixed columns, equal
+    cells, one row with even spacing, one row that scrolls, one column; its gap; fill its cells or hug its buttons.
+  - Parts that share cells are flagged. Parts not on the board go below it. Start over, or stop using the board, any
+    time; a design without a board is drawn as before.
+
 ## v2026.12.17.22
 
 - **The card is a quarter of the size on dashboards.** It's now built from one source

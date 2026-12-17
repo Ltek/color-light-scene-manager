@@ -1,5 +1,14 @@
 # Changelog
 
+## v2026.12.17.21
+
+- **The designer** holds only what belongs to the design: Scene Group (now first), Card Appearance (with the
+  Favorites bar checkbox), Section Layout, Buttons, Button Behavior Defaults, Sliders, Color Values, Default Entities.
+  The version row, and the Send Methods, Color Entities, Scenes and Favorites notes, are gone.
+- **Style libraries** (Frame Styles, Header Rules, Button Styles) moved out of the designer to their own section on the
+  Card Designs tab: they're shared by every design (and Easy Entity Styler). A card with its whole config on the
+  dashboard still has them in its editor.
+
 ## v2026.12.17.20
 
 - **Migration tab**: the tab has an accent border while something there is left to do, and each section (From your

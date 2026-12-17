@@ -14,14 +14,14 @@
 // Based on Color Light & Scene Manager Card v2026.11.27.294 (Ltek/color-light-manager-card); config
 // keys unchanged, so a card's YAML moves over by changing its type.
 //
-// Version: v2026.12.17.20
+// Version: v2026.12.17.21
 //
 // Author:  LTek
 // Source:  https://github.com/Ltek/color-light-scene-manager
 //
 // ============================================================================
 
-const BUILD_NUMBER = 'v2026.12.17.20';
+const BUILD_NUMBER = 'v2026.12.17.21';
 const CARD_NAME = 'Color Light & Scene Card';
 const CARD_TAG = 'color-light-scene-card';
 const LOG_PREFIX = '[ColorLightSceneCard]';
@@ -12581,12 +12581,164 @@ class ColorLightManagerCardEditor extends HTMLElement {
         .cpce-group-divider ha-icon { --mdc-icon-size:18px; }
       </style>
       <div class="cpce">
-        <div class="cpce-editor-header">
-          <ha-icon icon="mdi:palette"></ha-icon>
-          <span class="cpce-editor-title">${CARD_NAME}</span>
-          <span class="cpce-editor-build">${BUILD_NUMBER}</span>
-        </div>
+${this._libOnly ? `
+        ${this._section('mdi:auto-fix', 'Frame Styles', 'frame-library', this._renderFramePresets())}
+
+        ${this._section('mdi:format-list-checks', 'Header Rules', 'header-library', this._renderHeaderRuleSets())}
+
+        ${this._section('mdi:gesture-tap-button', 'Button Styles', 'button-appearance', `
+          <div class="cpce-group-divider"><ha-icon icon="mdi:bookshelf"></ha-icon>Style Library</div>
+          ${this._renderButtonStylePresets()}
+
+          ${this._editingLayer ? `
+          <div class="cpce-group-divider"><ha-icon icon="mdi:gesture-tap-button"></ha-icon>Style Builder — Editing Layer ${this._editingLayer.idx + 1}</div>
+          <div class="cpce-hint">Edit on Layer at a time. Layer 1 always sets All Settings. Other layers you use check boxes to enable/dsiable settings groups. Only enabled settings will be saved in the Style itself.</div>
+          <div id="cpce-btnstyle-preview-host">${this._renderButtonStylePreview()}</div>
+          <div class="cpce-row" style="gap:8px;margin:6px 0;">
+            ${this._stackDraftFor(this._editingLayer.slug) && this._stackDraftFor(this._editingLayer.slug).dirty ? `
+            <button class="cpce-create-preset-btn cpce-layer-save cpce-unsaved" data-slug="${escapeHtml(this._editingLayer.slug)}" style="flex:1;justify-content:center;" title="Save changes to the shared library (applies system-wide to every card using this preset)"><ha-icon icon="mdi:content-save"></ha-icon> Save Changes</button>
+            <button class="cpce-mini-btn cpce-layer-discard" data-slug="${escapeHtml(this._editingLayer.slug)}" title="Undo unsaved edits — reloads the layers as currently saved"><ha-icon icon="mdi:undo"></ha-icon> Discard changes</button>` : ''}
+            <button class="cpce-mini-btn" id="cpce-btnstyle-export-current" title="Export this layer's settings as JSON"><ha-icon icon="mdi:download"></ha-icon> Export Layer</button>
+          </div>
+
+          ${this._btnGroupSubpanel('btn-layout', 'layout', 'Button Layout', `
+          <div class="cpce-row"><label class="lbl">Layout Type</label>
+            <select id="cpce-layout">
+              <option value="stack" ${cfg.layout==='stack'?'selected':''}>Vertical Stack</option>
+              <option value="columns" ${cfg.layout==='columns'?'selected':''}>Horizontal Stack</option>
+              <option value="scroll" ${cfg.layout==='scroll'?'selected':''}>Single Row</option>
+              <option value="grid" ${cfg.layout==='grid'?'selected':''}>Grid</option>
+            </select>
+          </div>
+          <div class="cpce-row"><label class="lbl">Grid Columns</label><input type="range" id="cpce-columns" min="1" max="6" value="${Number(cfg.columns)||3}"><span class="cpce-strength-val" id="cpce-columns-val">${Number(cfg.columns)||3}</span></div>
+          <div class="cpce-row"><label class="lbl">Alignment</label>
+            <select id="cpce-align">
+              <option value="" ${!cfg.align?'selected':''}>Default (center)</option>
+              <option value="left" ${cfg.align==='left'?'selected':''}>Left</option>
+              <option value="center" ${cfg.align==='center'?'selected':''}>Center</option>
+              <option value="right" ${cfg.align==='right'?'selected':''}>Right</option>
+            </select>
+          </div>
+          <div class="cpce-row"><label class="lbl">Gap (px)</label><input type="range" id="cpce-gap" min="0" max="48" value="${Number(cfg.gap)||8}"><span class="cpce-strength-val" id="cpce-gap-val">${Number(cfg.gap)||8}px</span></div>
+          <div class="cpce-check"><input type="checkbox" id="cpce-wrap" ${cfg.wrap?'checked':''}><label for="cpce-wrap">Allow buttons to wrap</label></div>`)}
+
+          ${this._btnGroupSubpanel('btn-style', 'background', 'Background', `
+          <div class="cpce-row"><label class="lbl">Background Type</label>
+            <select id="cpce-button-style">
+              <option value="solid" ${(cfg.button_style==='solid'||cfg.button_style==='tile'||!['tinted','theme','transparent'].includes(cfg.button_style))?'selected':''}>Solid (button color)</option>
+              <option value="tinted" ${cfg.button_style==='tinted'?'selected':''}>Tinted (color gradient)</option>
+              <option value="theme" ${cfg.button_style==='theme'?'selected':''}>Theme surface</option>
+              <option value="transparent" ${cfg.button_style==='transparent'?'selected':''}>Transparent</option>
+            </select>
+          </div>`)}
+
+          ${this._btnGroupSubpanel('btn-border', 'border', 'Line Border', `
+          <div class="cpce-check"><input type="checkbox" id="cpce-button-border-enabled" ${cfg.button_border_enabled?'checked':''}><label for="cpce-button-border-enabled">Enable button border</label></div>
+          ${cfg.button_border_enabled ? `
+            <div class="cpce-row"><label class="lbl">Border Color</label>
+              <select id="cpce-button-border-color-mode">
+                <option value="match" ${cfg.button_border_color_mode==='match'?'selected':''}>Match button color (lighter shade)</option>
+                <option value="fixed" ${(cfg.button_border_color_mode||'fixed')==='fixed'?'selected':''}>Specific color</option>
+                <option value="none" ${cfg.button_border_color_mode==='none'?'selected':''}>None (disable)</option>
+              </select>
+            </div>
+            ${(cfg.button_border_color_mode||'fixed')==='fixed' ? this._edColorField('button_border_color', 'Border Color', cfg.button_border_color, `<input type="color" id="cpce-button-border-color" value="${/^#[0-9a-f]{6}$/i.test(cfg.button_border_color||'')?cfg.button_border_color:'#2196F3'}">`, { scope: 'builder', noDefault: true, seedHex: '#2196F3' }) : ''}
+            <div class="cpce-row"><label class="lbl">Border Weight</label><input type="range" id="cpce-button-border-width" min="1" max="10" value="${Number(cfg.button_border_width)||1}"><span class="cpce-strength-val" id="cpce-button-border-width-val">${Number(cfg.button_border_width)||1}px</span></div>
+            <div class="cpce-row"><label class="lbl">Sides</label><span class="cpce-side-toggles">
+              ${(() => { const on = buttonBorderSides(cfg); return [['top','Top'],['bottom','Bottom'],['left','Left'],['right','Right']].map(([s,l])=>`<label><input type="checkbox" class="cpce-button-border-side" data-side="${s}" ${on.includes(s)?'checked':''}> ${l}</label>`).join(''); })()}
+            </span></div>
+          ` : ''}`)}
+
+          ${this._btnGroupSubpanel('btn-gradient', 'gradient', 'Gradient Border', `
+          <div class="cpce-hint">Layered gradient lines, independent of the solid Line Border and glow.</div>
+          <div class="cpce-row"><label class="lbl">Gradient Color</label>
+            <select id="cpce-button-gradient-color-mode">
+              <option value="match" ${(cfg.button_border_gradient_color_mode||'match')==='match'?'selected':''}>Match button color</option>
+              <option value="fixed" ${cfg.button_border_gradient_color_mode==='fixed'?'selected':''}>Specific color (uses stops below)</option>
+              <option value="none" ${cfg.button_border_gradient_color_mode==='none'?'selected':''}>None (disable)</option>
+            </select>
+          </div>
+          ${this._renderGradientBorderEditor(cfg.button_border_gradient, 'btngb', cfg.button_border_color || '#2196F3')}`)}
+
+          ${this._btnGroupSubpanel('btn-glow', 'glow', 'Glow', `
+          <div class="cpce-check"><input type="checkbox" id="cpce-button-glow-enabled" ${cfg.button_glow_enabled?'checked':''}><label for="cpce-button-glow-enabled">Enable button glow</label></div>
+          ${cfg.button_glow_enabled ? `
+            <div class="cpce-row"><label class="lbl">Glow Color</label>
+              <select id="cpce-button-glow-color-mode">
+                <option value="match" ${cfg.button_glow_color_mode==='match'?'selected':''}>Match button/light color</option>
+                <option value="fixed" ${(cfg.button_glow_color_mode||'fixed')==='fixed'?'selected':''}>Specific color</option>
+                <option value="none" ${cfg.button_glow_color_mode==='none'?'selected':''}>None (disable)</option>
+              </select>
+            </div>
+            ${(cfg.button_glow_color_mode||'fixed')==='fixed' ? this._edColorField('button_glow_color', 'Glow Color', cfg.button_glow_color, `<input type="color" id="cpce-button-glow-color" value="${/^#[0-9a-f]{6}$/i.test(cfg.button_glow_color||'')?cfg.button_glow_color:'#2196F3'}">`, { scope: 'builder', noDefault: true, seedHex: '#2196F3' }) : ''}
+            <div class="cpce-row"><label class="lbl">Glow Blur</label><input type="range" id="cpce-button-glow-blur" min="0" max="40" value="${Number.isFinite(Number(cfg.button_glow_blur))?Number(cfg.button_glow_blur):12}"><span class="cpce-strength-val" id="cpce-button-glow-blur-val">${Number.isFinite(Number(cfg.button_glow_blur))?Number(cfg.button_glow_blur):12}px</span></div>
+            <div class="cpce-row"><label class="lbl">Glow Spread</label><input type="range" id="cpce-button-glow-spread" min="-10" max="20" value="${Number.isFinite(Number(cfg.button_glow_spread))?Number(cfg.button_glow_spread):2}"><span class="cpce-strength-val" id="cpce-button-glow-spread-val">${Number.isFinite(Number(cfg.button_glow_spread))?Number(cfg.button_glow_spread):2}px</span></div>
+            <div class="cpce-row"><label class="lbl">Glow Opacity</label><input type="range" id="cpce-button-glow-opacity" min="0" max="100" value="${Math.round((Number.isFinite(Number(cfg.button_glow_opacity))?Number(cfg.button_glow_opacity):0.5)*100)}"><span class="cpce-strength-val" id="cpce-button-glow-opacity-val">${Math.round((Number.isFinite(Number(cfg.button_glow_opacity))?Number(cfg.button_glow_opacity):0.5)*100)}%</span></div>
+            <div class="cpce-row"><label class="lbl">Glow When</label>
+              <select id="cpce-button-glow-condition">
+                <option value="always" ${cfg.button_glow_condition==='always'?'selected':''}>Always on</option>
+                <option value="when_active" ${cfg.button_glow_condition==='when_active'?'selected':''}>Preset is active (matches light state)</option>
+              </select>
+            </div>
+          ` : ''}`)}
+
+          ${this._btnGroupSubpanel('btn-shadow', 'shadow', 'Drop Shadow', `
+          <div class="cpce-hint">A plain elevation shadow on each button, separate from the colored glow above.</div>
+          <div class="cpce-row"><label class="lbl">Drop Shadow</label><label class="cpce-inline-check"><input type="checkbox" id="cpce-button-shadow-enabled" ${cfg.button_shadow_enabled?'checked':''}> Enable</label></div>
+          ${this._edColorField('button_shadow_color', 'Shadow Color', cfg.button_shadow_color, `<input type="color" id="cpce-button-shadow-color" value="${/^#[0-9a-f]{6}$/i.test(cfg.button_shadow_color||'')?cfg.button_shadow_color:'#000000'}">`, { scope: 'builder', noDefault: true, seedHex: '#000000' })}
+          ${cfg.button_shadow_enabled ? `
+            <div class="cpce-row"><label class="lbl">X Offset</label><input type="range" id="cpce-button-shadow-x" min="-20" max="20" value="${Number(cfg.button_shadow_x)||0}"><span class="cpce-strength-val" id="cpce-button-shadow-x-val">${Number(cfg.button_shadow_x)||0}px</span></div>
+            <div class="cpce-row"><label class="lbl">Y Offset</label><input type="range" id="cpce-button-shadow-y" min="-20" max="20" value="${Number(cfg.button_shadow_y)||4}"><span class="cpce-strength-val" id="cpce-button-shadow-y-val">${Number(cfg.button_shadow_y)||4}px</span></div>
+            <div class="cpce-row"><label class="lbl">Blur</label><input type="range" id="cpce-button-shadow-blur" min="0" max="40" value="${Number(cfg.button_shadow_blur)||12}"><span class="cpce-strength-val" id="cpce-button-shadow-blur-val">${Number(cfg.button_shadow_blur)||12}px</span></div>
+            <div class="cpce-row"><label class="lbl">Spread</label><input type="range" id="cpce-button-shadow-spread" min="-20" max="20" value="${Number(cfg.button_shadow_spread)||0}"><span class="cpce-strength-val" id="cpce-button-shadow-spread-val">${Number(cfg.button_shadow_spread)||0}px</span></div>
+            <div class="cpce-row"><label class="lbl">Opacity</label><input type="range" id="cpce-button-shadow-opacity" min="0" max="100" value="${Math.round((Number(cfg.button_shadow_opacity)??0.35)*100)}"><span class="cpce-strength-val" id="cpce-button-shadow-opacity-val">${Math.round((Number(cfg.button_shadow_opacity)??0.35)*100)}%</span></div>
+          ` : ''}`)}
+
+          ${this._btnGroupSubpanel('btn-text', 'text', 'Text', `
+          <div class="cpce-row"><label class="lbl">Name Text Size</label><input type="range" id="cpce-button-font-size" min="8" max="32" value="${Number(cfg.button_font_size)||14}"><span class="cpce-strength-val" id="cpce-button-font-size-val">${Number(cfg.button_font_size)||14}px</span></div>
+          <div class="cpce-row"><label class="lbl">Name Text Weight</label>
+            <select id="cpce-button-name-weight">
+              ${['300','400','500','600','700'].map(w => `<option value="${w}" ${(cfg.button_name_weight||'600')===w?'selected':''}>${w}</option>`).join('')}
+            </select>
+          </div>
+          <div class="cpce-row"><label class="lbl">Name Text Color</label>
+            <select id="cpce-button-name-color-mode">
+              <option value="inherit" ${(cfg.button_name_color_mode||'inherit')==='inherit'?'selected':''}>Inherit (theme/default)</option>
+              <option value="match" ${cfg.button_name_color_mode==='match'?'selected':''}>Match button color</option>
+              <option value="fixed" ${cfg.button_name_color_mode==='fixed'?'selected':''}>Specific color</option>
+            </select>
+          </div>
+          ${cfg.button_name_color_mode==='fixed' ? this._edColorField('button_name_color', 'Name Color', cfg.button_name_color, `<input type="color" id="cpce-button-name-color" value="${/^#[0-9a-f]{6}$/i.test(cfg.button_name_color||'')?cfg.button_name_color:'#2196F3'}">`, { scope: 'builder', noDefault: true, seedHex: '#2196F3' }) : ''}
+          <div class="cpce-check"><input type="checkbox" id="cpce-button-name-wrap" ${cfg.button_name_wrap?'checked':''}><label for="cpce-button-name-wrap">Word-wrap button names (multi-word names break to lines instead of widening)</label></div>
+          <div class="cpce-row"><label class="lbl">Icon–Label Spacing</label><input type="range" id="cpce-button-icon-gap" min="0" max="24" value="${Number(cfg.button_icon_gap)??8}"><span class="cpce-strength-val" id="cpce-button-icon-gap-val">${Number(cfg.button_icon_gap)??8}px</span></div>`)}
+
+          ${this._btnGroupSubpanel('btn-icon', 'icon', 'Icon', `
+          <div class="cpce-row"><label class="lbl">Custom Icon</label><input type="text" id="cpce-button-icon" placeholder="(use each button's icon)" value="${escapeHtml(cfg.button_icon || '')}"></div>
+          <div class="cpce-hint">Leave blank to use each button's own icon; set an <code>mdi:*</code> to force the same icon on every button.</div>
+          <div class="cpce-row"><label class="lbl">Icon Size</label><input type="range" id="cpce-button-icon-size" min="0" max="48" value="${Number(cfg.button_icon_size)||0}"><span class="cpce-strength-val" id="cpce-button-icon-size-val">${Number(cfg.button_icon_size) ? `${Number(cfg.button_icon_size)}px` : 'Auto'}</span></div>
+          <div class="cpce-row"><label class="lbl">Icon Color</label>
+            <select id="cpce-button-icon-color-mode">
+              <option value="" ${!cfg.button_icon_color_mode?'selected':''}>Default (per background)</option>
+              <option value="match" ${cfg.button_icon_color_mode==='match'?'selected':''}>Match button color</option>
+              <option value="fixed" ${cfg.button_icon_color_mode==='fixed'?'selected':''}>Specific color</option>
+              <option value="none" ${cfg.button_icon_color_mode==='none'?'selected':''}>None (leave default)</option>
+            </select>
+          </div>
+          ${cfg.button_icon_color_mode==='fixed' ? this._edColorField('button_icon_color', 'Icon Color', cfg.button_icon_color, `<input type="color" id="cpce-button-icon-color" value="${/^#[0-9a-f]{6}$/i.test(cfg.button_icon_color||'')?cfg.button_icon_color:'#2196F3'}">`, { scope: 'builder', noDefault: true, seedHex: '#2196F3' }) : ''}`)}
+
+          ${this._btnGroupSubpanel('btn-sizing', 'sizing', 'Button Shape', `
+          <div class="cpce-row"><label class="lbl">Corner Radius</label><input type="range" id="cpce-button-border-radius" min="0" max="40" value="${Number(cfg.button_border_radius)||10}"><span class="cpce-strength-val" id="cpce-button-border-radius-val">${Number(cfg.button_border_radius)||10}px</span></div>
+          <div class="cpce-row"><label class="lbl">Button Height</label><input type="range" id="cpce-button-height" min="24" max="100" value="${Number(cfg.button_height)||44}"><span class="cpce-strength-val" id="cpce-button-height-val">${Number(cfg.button_height)||44}px</span></div>
+          <div class="cpce-row"><label class="lbl">Max Button Width</label><input type="range" id="cpce-button-max-width" min="0" max="300" step="5" value="${Number(cfg.button_max_width)||0}"><span class="cpce-strength-val" id="cpce-button-max-width-val">${Number(cfg.button_max_width) ? `${Number(cfg.button_max_width)}px` : 'Auto'}</span></div>
+          <div class="cpce-hint">Set Max Width (and enable word-wrap in Text) for uniform button sizes; 0 = Auto. Heights are aligned so wrapped buttons match single-line ones.</div>`)}
+          ` : ''}
+        `)}
+
+` : `
         <div class="cpce-group-divider"><ha-icon icon="mdi:eye-outline"></ha-icon>Card</div>
+
+        ${this._section('mdi:form-dropdown', 'Scene Group', 'scene-groups', this._renderSceneGroupPick())}
+
 
         ${this._section('mdi:palette-outline', 'Card Appearance', 'appearance', `
           <div class="cpce-check"><input type="checkbox" id="cpce-card-collapsible" ${cfg.card_collapsible?'checked':''}><label for="cpce-card-collapsible">Make card collapsible (click title to expand/collapse)</label></div>
@@ -12669,12 +12821,8 @@ class ColorLightManagerCardEditor extends HTMLElement {
           ${this._subpanel('card-sizing', 'Scaling', `
           <div class="cpce-row"><label class="lbl">Overall Scale</label><input type="range" id="cpce-scale" min="0.6" max="1.8" step="0.05" value="${Number(cfg.scale)||1.0}"><span class="cpce-strength-val" id="cpce-scale-val">${(Number(cfg.scale)||1.0).toFixed(2)}x</span></div>
           <div class="cpce-hint">Overall Scale multiplies every other size (button/slider height and text) as a global multiplier.</div>`)}
-        `)}
-
-        ${this._section('mdi:tune-variant', 'Send Methods', 'options', `
-          <div class="cpce-hint">Send Methods (how a light's controller wants a white sent, and whether an effect goes in its own
-          command) are set <strong>per light in the integration</strong>: sidebar → <a href="/color-light-manager" target="_top">Color Lights &amp; Scenes</a> → Lights.
-          They apply to this card, every other card, scenes, automations and voice.</div>
+          <div class="cpce-check" style="margin-top:10px;"><input type="checkbox" id="cpce-show-favorites" ${cfg.show_favorites?'checked':''}><label for="cpce-show-favorites">Show the Favorites bar on the card</label></div>
+          <div class="cpce-hint">Favorites are kept by the integration (Lights tab), the same on every device.</div>
         `)}
 
         <div class="cpce-group-divider"><ha-icon icon="mdi:view-dashboard-outline"></ha-icon>Sections</div>
@@ -12912,8 +13060,6 @@ class ColorLightManagerCardEditor extends HTMLElement {
           </div>
         `, 'Select and Order the card sections. Click the section icon to edit the section settings.')}
 
-        ${this._section('mdi:lock-outline', 'Button Behavior Defaults', 'button-defaults', this._renderButtonDefaults())}
-
         ${this._section('mdi:lightbulb-multiple-outline', 'Buttons', 'presets', `
           <div class="cpce-hint">Configure the quick-select buttons. Use the color wheel for precise color selection.</div>
           <div class="cpce-hint">Buttons are grouped by the button section they appear in. Use the arrows to reorder a button within its section — this changes the order on the card.</div>
@@ -12955,6 +13101,8 @@ class ColorLightManagerCardEditor extends HTMLElement {
             return html;
           })()}</div>
         `)}
+
+        ${this._section('mdi:lock-outline', 'Button Behavior Defaults', 'button-defaults', this._renderButtonDefaults())}
 
         ${this._section('mdi:tune', 'Sliders', 'sliders', `
           <div class="cpce-hint">Each slider section shows the sliders you pick and controls its own target entities. Add multiple sections to control different lights independently. Styling below (orientation, size, gradient, text) is shared across all slider sections.</div>
@@ -13129,13 +13277,6 @@ class ColorLightManagerCardEditor extends HTMLElement {
           <div class="cpce-hint">Note: the mired display option also applies to the temperature slider readout.</div>
         `)}
 
-        ${this._section('mdi:palette-swatch-outline', 'Favorites', 'favorites', `
-          <div class="cpce-check"><input type="checkbox" id="cpce-show-favorites" ${cfg.show_favorites?'checked':''}><label for="cpce-show-favorites">Show the Favorites bar on the card</label></div>
-          <div class="cpce-hint">Favorites are kept in Home Assistant, the same on every device and card. Save one from the bar's ★ or a Color Values section;
-          rename, reorder and delete them on <a href="/color-light-manager?tab=lights" target="_top">Color Lights &amp; Scenes → Lights</a>. Favorites this browser had saved
-          with the old card are added there the first time this card loads.</div>
-        `)}
-
         ${this._section('mdi:lightbulb-group', 'Default Entities', 'entities', `
           <div class="cpce-hint">A shared pool of lights. Each button can include this pool <strong>live</strong> ("Use Default Entities") and/or add its own lights — so changing this list updates every button that uses it. It's also what the card glow / header icon follow (in "light" mode) and where per-light Send Method overrides come from. Optional — you can leave it empty and give each button its own lights.</div>
           <div class="cpce-search-row">
@@ -13155,16 +13296,10 @@ class ColorLightManagerCardEditor extends HTMLElement {
           ${this._addedEntitiesCollapsed ? '' : `<div id="cpce-selected-list">${this._renderSelectedList()}</div>`}
         `)}
 
+        ${this._inDesigner ? '' : `
         <div class="cpce-group-divider"><ha-icon icon="mdi:cog-outline"></ha-icon>Libraries</div>
         <div class="cpce-hint" style="margin:0 2px 10px;">The looks shared with Easy Entity Styler. Colours, scenes and Scene Groups are kept by the integration:
           sidebar → <a href="/color-light-manager?tab=lights" target="_top">Color Lights &amp; Scenes</a>.</div>
-
-        ${this._section('mdi:link-variant', 'Color Entities', 'color-entities', `
-          <div class="cpce-hint">Color Entities (<code>color.*</code>) are made, edited and deleted on the integration's page:
-          <a href="/color-light-manager?tab=lights" target="_top">Color Lights &amp; Scenes → Lights → Palette</a>. A Custom Color / Temperature button links to one
-          in its own settings (Link to a Color Entity) and follows it live.</div>
-          ${this._allInputColorEntities.length ? `<div class="cpce-hint">${this._allInputColorEntities.length} in Home Assistant: ${this._allInputColorEntities.map(id => `<code>${escapeHtml(id)}</code>`).join(', ')}.</div>` : ''}
-        `)}
 
         ${this._section('mdi:auto-fix', 'Frame Styles', 'frame-library', this._renderFramePresets())}
 
@@ -13318,14 +13453,8 @@ class ColorLightManagerCardEditor extends HTMLElement {
           ` : ''}
         `)}
 
-        ${this._section('mdi:movie-open-cog-outline', 'Scenes', 'scene-builder', `
-          <div class="cpce-hint">Scenes are made and edited on the integration's page: <a href="/color-light-manager?tab=scenes" target="_top">Color Lights &amp; Scenes → Scenes</a>
-          (any lights; Zigbee2MQTT groups change together). Scenes in <code>scenes.yaml</code>, including ones this card made before,
-          are listed there too and can be copied into the Scene Builder. A Scene button here starts any <code>scene.*</code>.</div>
-        `)}
-
-        ${this._section('mdi:form-dropdown', 'Scene Group', 'scene-groups', this._renderSceneGroupPick())}
-
+`}
+`}
       </div>
     `;
     this._wireEvents();

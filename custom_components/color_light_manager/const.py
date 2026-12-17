@@ -6,7 +6,7 @@ from typing import Final
 
 DOMAIN: Final = "color_light_manager"
 NAME: Final = "Color Light & Scene Manager (Ltek)"
-VERSION: Final = "2026.12.17.20"
+VERSION: Final = "2026.12.17.21"
 
 # The cards whose dashboards are scanned for scenes to copy: the old HACS card, and the card this
 # integration ships (card.py).

@@ -3,7 +3,7 @@
 // them into scenes.yaml, compare each with its copy, and keep the results. Scene Groups: a set of lights and the
 // scenes that replace each other on them; the page edits them and shows which scene each is in, and why. Plain JS,
 // no build step.
-// Version: v2026.12.17.20
+// Version: v2026.12.17.21
 
 const DOMAIN = "color_light_manager";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -44,6 +44,7 @@ class ColorLightManagerPanel extends HTMLElement {
     this._hass = h;
     if (this._dEditor) this._dEditor.hass = h;
     if (this._dPreview) this._dPreview.hass = h;
+    if (this._dLibs) this._dLibs.hass = h;
     if (first && this._root) this._reload();
   }
   get hass() { return this._hass; }
@@ -70,7 +71,7 @@ class ColorLightManagerPanel extends HTMLElement {
   disconnectedCallback() { clearTimeout(this._timer); this._timer = null; }
 
   /** Events from the designer's card editor and preview are theirs, not the page's. */
-  _inCard(e) { const p = e.composedPath ? e.composedPath() : []; return (this._dEditor && p.includes(this._dEditor)) || (this._dPreview && p.includes(this._dPreview)); }
+  _inCard(e) { const p = e.composedPath ? e.composedPath() : []; return [this._dEditor, this._dPreview, this._dLibs].some((x) => x && p.includes(x)); }
 
   _schedule() {
     clearTimeout(this._timer);
@@ -372,6 +373,7 @@ class ColorLightManagerPanel extends HTMLElement {
       </div>`;
     this._wireEntPick();
     if (this._tab === "designs" && this._ddraft) this._mountDesigner();
+    if (this._tab === "designs" && !this._ddraft) this._mountLibs();
   }
 
   /** Entity fields, as Plex Center's: type to filter (every word, in the name or the id), the matches listed under
@@ -1224,7 +1226,10 @@ Object.assign(ColorLightManagerPanel.prototype, {
           then backs up that dashboard (in <code>color_light_manager_backups/</code> beside your configuration) and replaces the card by its pointer,
           keeping what it differed in as its own settings. Nothing changes on a dashboard until you move a card.</div>
         ${inline.some((c) => !c.design) ? `<div class="listhead pad0"><button class="btn small accent" data-act="dz-import">Import all cards</button></div>` : ""}
-        <div class="rowsbox">${this._dcards ? (cards.map(crow).join("") || `<div class="pad muted">No Color Light Manager cards found.</div>`) : `<div class="pad muted">Looking at the dashboards…</div>`}</div></div>`;
+        <div class="rowsbox">${this._dcards ? (cards.map(crow).join("") || `<div class="pad muted">No Color Light Manager cards found.</div>`) : `<div class="pad muted">Looking at the dashboards…</div>`}</div></div>
+      ${this._fold("d-libs", "Style libraries", customElements.get(`${CARD_TAG}-editor`) ? `<div class="pad0" id="dz-libs"></div>` : `<div class="pad muted">Reload the page to load the card's code.</div>`,
+        { intro: `Frame Styles, Header Rules and Button Styles, shared by every card design (and by Easy Entity Styler). A design picks them in
+          its Card Appearance and section settings.` })}`;
   },
   _designDirty() { return !!this._ddraft && JSON.stringify({ n: this._ddraft.name, c: this._ddraft.config }) !== this._ddraftBase; },
   _designSaveBtn() {
@@ -1241,6 +1246,18 @@ Object.assign(ColorLightManagerPanel.prototype, {
         <span class="acticons"><button class="btn" data-act="dz-cancel">Cancel</button>${this._designSaveBtn()}</span></div></div>
       ${ready ? `<div class="designer"><div class="dz-ed" id="dz-editor"></div><div class="dz-pv"><div class="muted pvt">Preview</div><div id="dz-preview"></div></div></div>`
         : `<div class="hc"><div class="pad">The card's code isn't loaded on this page yet: reload the page.</div></div>`}`;
+  },
+  _mountLibs() {
+    const host = this._root.getElementById("dz-libs");
+    if (!host || !customElements.get(`${CARD_TAG}-editor`)) return;
+    if (!this._dLibs) {
+      const ed = document.createElement(`${CARD_TAG}-editor`);
+      ed._libOnly = true; ed._inDesigner = true;
+      ed.addEventListener("config-changed", (e) => e.stopPropagation());   // the libraries save themselves
+      ed.hass = this._hass; ed.setConfig({ type: `custom:${CARD_TAG}`, title: "Styles", sections: [], presets: [] });
+      this._dLibs = ed;
+    }
+    host.appendChild(this._dLibs);
   },
   _mountDesigner() {
     const d = this._ddraft;

@@ -26,6 +26,7 @@ from homeassistant.core import (
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.debounce import Debouncer
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.typing import ConfigType
 
 from .const import CONF_Z2M_BASE, DOMAIN, SERVICE_MEASURE, SERVICE_PLAY_AND_RECORD, SERVICE_SCAN
@@ -62,6 +63,8 @@ LIGHT_FIELDS = {
     vol.Optional("rgb_color"): vol.All(vol.ExactSequence((cv.byte,) * 3), vol.Coerce(list)),
     vol.Optional("xy_color"): vol.All(vol.ExactSequence((cv.small_float, cv.small_float)), vol.Coerce(list)),
     vol.Optional("hs_color"): vol.All(vol.ExactSequence((vol.Coerce(float), vol.Coerce(float))), vol.Coerce(list)),
+    vol.Optional("rgbw_color"): vol.All(vol.ExactSequence((cv.byte,) * 4), vol.Coerce(list)),
+    vol.Optional("rgbww_color"): vol.All(vol.ExactSequence((cv.byte,) * 5), vol.Coerce(list)),
     vol.Optional("color_temp_kelvin"): cv.positive_int,
     vol.Optional("effect"): cv.string,
     vol.Optional("transition"): vol.All(vol.Coerce(float), vol.Range(min=0, max=300)),
@@ -86,6 +89,10 @@ MEASURE_SCHEMA = vol.Schema(
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    from .card import async_register_card  # noqa: PLC0415
+
+    await async_register_card(hass)
+
     async def _record(call: ServiceCall) -> ServiceResponse:
         d = call.data
         return await get_copies(hass).async_play_and_record(
@@ -214,6 +221,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(debouncer.async_shutdown)
     entry.async_on_unload(scenes_debouncer.async_shutdown)
     entry.async_on_unload(entry.add_update_listener(_options_updated))
+    from .card import SIGNAL_CARD_RELOADED  # noqa: PLC0415
+
+    async_dispatcher_send(hass, SIGNAL_CARD_RELOADED)
     return True
 
 
@@ -242,5 +252,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.data.pop(DATA_BUILT, None)
         if (lights := hass.data.pop(DATA_LIGHTS, None)) is not None:
             await lights.async_flush()
+        from .card import SIGNAL_CARD_RELOADED  # noqa: PLC0415
+
+        async_dispatcher_send(hass, SIGNAL_CARD_RELOADED)
     return ok
 

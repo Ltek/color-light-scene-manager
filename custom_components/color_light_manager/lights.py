@@ -16,8 +16,10 @@ from typing import Any
 import uuid
 
 from homeassistant.const import EVENT_STATE_CHANGED, STATE_ON
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -27,6 +29,10 @@ from .play import capture_light
 
 STORAGE_KEY_LIGHTS = f"{DOMAIN}.lights"
 MAX_FAVORITES = 200
+# Sent when Send Methods, Favorites or last colours change (the cards follow it). Last colours change with
+# every light, so they're sent at most this often.
+SIGNAL_LIGHTS = f"{DOMAIN}_lights_changed"
+COLORS_PUSH_DELAY = 5.0
 
 
 class LightSettings:
@@ -37,6 +43,23 @@ class LightSettings:
         self.favorites: list[dict[str, Any]] = []
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY_LIGHTS)
         self._unsub = None
+        self._push_unsub: CALLBACK_TYPE | None = None
+
+    @callback
+    def _notify(self, what: str) -> None:
+        async_dispatcher_send(self.hass, SIGNAL_LIGHTS, what)
+
+    @callback
+    def _notify_colors_later(self) -> None:
+        if self._push_unsub is not None:
+            return
+
+        @callback
+        def _run(_now) -> None:
+            self._push_unsub = None
+            self._notify("last_colors")
+
+        self._push_unsub = async_call_later(self.hass, COLORS_PUSH_DELAY, _run)
 
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
@@ -67,6 +90,9 @@ class LightSettings:
         if self._unsub:
             self._unsub()
             self._unsub = None
+        if self._push_unsub:
+            self._push_unsub()
+            self._push_unsub = None
 
     @staticmethod
     @callback
@@ -77,6 +103,7 @@ class LightSettings:
     def _changed(self, event: Event) -> None:
         if self._remember(event.data["entity_id"]):
             self._save_later()
+            self._notify_colors_later()
 
     @callback
     def _remember(self, entity_id: str) -> bool:
@@ -111,6 +138,7 @@ class LightSettings:
         else:
             self.methods.pop(entity_id, None)  # the default: stored as nothing
         await self.async_flush()
+        self._notify("methods")
 
     # ---- Favorites
     async def async_add_favorite(self, name: str, value: Mapping[str, Any]) -> dict[str, Any]:
@@ -119,6 +147,7 @@ class LightSettings:
         fav = {"id": uuid.uuid4().hex[:10], "name": str(name or "").strip() or "Favorite", "value": dict(value)}
         self.favorites.append(fav)
         await self.async_flush()
+        self._notify("favorites")
         return fav
 
     async def async_update_favorite(self, fav_id: str, patch: Mapping[str, Any]) -> None:
@@ -129,14 +158,17 @@ class LightSettings:
                 if isinstance(patch.get("value"), Mapping):
                     f["value"] = dict(patch["value"])
                 await self.async_flush()
+                self._notify("favorites")
                 return
         raise ServiceValidationError("That favorite is gone")
 
     async def async_delete_favorite(self, fav_id: str) -> None:
         self.favorites = [f for f in self.favorites if f["id"] != fav_id]
         await self.async_flush()
+        self._notify("favorites")
 
     async def async_order_favorites(self, ids: list[str]) -> None:
         pos = {i: n for n, i in enumerate(ids)}
         self.favorites.sort(key=lambda f: pos.get(f["id"], len(pos)))
         await self.async_flush()
+        self._notify("favorites")

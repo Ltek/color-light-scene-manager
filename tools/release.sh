@@ -21,6 +21,12 @@ s = re.sub(r'VERSION: Final = "[^"]*"', f'VERSION: Final = "{v}"', s); open(p, "
 PY
 sed -i "s|^// Version: v.*|// Version: v$V|" $CC/frontend/color-light-manager-panel.js
 node --check $CC/frontend/color-light-manager-panel.js
+# The card ships with the integration: same version, load probe and its tests.
+CARD=$CC/frontend/color-light-scene-card.js
+sed -i -e "s|^// Version: v.*|// Version: v$V|" -e "s|^const BUILD_NUMBER = '.*';|const BUILD_NUMBER = 'v$V';|" $CARD
+node --check $CARD
+node /shared/user/code/_tests/probe.mjs "$ROOT/$CARD"
+node /shared/user/code/_tests/clsc-card.test.mjs "$ROOT/$CARD"
 cmp -s $CC/strings.json $CC/translations/en.json || { echo "translations/en.json differs from strings.json"; exit 1; }
 ~/.venvs/color-light-manager/bin/python -m pytest -q -p no:cacheprovider
 find . -name __pycache__ -prune -exec rm -rf {} +

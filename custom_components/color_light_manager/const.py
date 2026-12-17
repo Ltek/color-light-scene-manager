@@ -6,10 +6,16 @@ from typing import Final
 
 DOMAIN: Final = "color_light_manager"
 NAME: Final = "Color Light & Scene Manager (Ltek)"
-VERSION: Final = "2026.12.16.13"
+VERSION: Final = "2026.12.17.14"
 
-# The card whose dashboards are scanned for scenes to copy.
+# The cards whose dashboards are scanned for scenes to copy: the old HACS card, and the card this
+# integration ships (card.py).
 CARD_TYPE: Final = "custom:color-light-manager-card"
+SCENE_CARD_TYPE: Final = "custom:color-light-scene-card"
+CARD_TYPES: Final = (CARD_TYPE, SCENE_CARD_TYPE)
+CARD_FILE: Final = "color-light-scene-card.js"
+CARD_URL: Final = f"/{DOMAIN}/{CARD_FILE}"
+LOCAL_CARD_URL: Final = f"/local/{DOMAIN}/{CARD_FILE}"  # a copy in www: served from HA's start
 
 # Options
 CONF_SCENES_FILE: Final = "scenes_file"

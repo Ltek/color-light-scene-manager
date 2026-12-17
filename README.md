@@ -2,8 +2,9 @@
 
 [![Open in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Ltek&repository=color-light-scene-manager&category=integration)
 
-A Home Assistant integration for light scenes that know when they're on, and the future home of the
-[Color Light Manager Card](https://github.com/Ltek/color-light-manager-card).
+A Home Assistant integration for light scenes that know when they're on, with its own Dashboard card, the
+**Color Light & Scene Card** (the [Color Light Manager Card](https://github.com/Ltek/color-light-manager-card) moved
+onto the integration).
 
 - **Scene Groups**: a set of lights and the scenes that replace each other on them, with a select that says which
   scene the lights are in, worked out from what they're doing.
@@ -11,7 +12,7 @@ A Home Assistant integration for light scenes that know when they're on, and the
 - **Scene Builder**: scenes from any lights, applied in parts (Z2M groups together, the rest a command per light).
 - **Send Methods, last colours and Favorites**, kept in Home Assistant for every device and automation.
 
-The card isn't bundled yet; it comes in a later build. See [CHANGELOG.md](CHANGELOG.md).
+- **The card** ships with the integration and loads on every dashboard by itself. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Install
 
@@ -53,6 +54,24 @@ data: {option: Bright}
 
 Each change also fires `color_light_manager_scene_changed` (`group`, `from`, `to`, `source`: card / automation /
 external).
+
+## The card
+
+`custom:color-light-scene-card` (*Color Light & Scene Card (Ltek)* in the card picker). The integration adds it as
+a Dashboard resource; there's nothing to install from HACS for it. It shows state and sends requests; the
+integration decides:
+
+- **Scene Group** (`scene_group: select.<name>_scene_group`, in the editor under *Scene Group*): a scene button
+  whose scene is in the group starts it through the group and is lit while the group is in it, wherever the scene
+  was started. Off for the card's lights turns the group off (its own lights only). A Scene Tracker shows the
+  group's scene when its entity is the group's select.
+- **Colours, whites and sliders** for the group's lights go through `color_light_manager.turn_on`, so each light
+  gets its Send Method. Lights outside a group get a plain `light.turn_on`, with their Send Method too.
+- **Last colours and Favorites** come from the integration: the same on every device.
+
+The old card's YAML moves over with its looks and layout: change `type:` to `custom:color-light-scene-card`, add
+`scene_group:`, and drop the buttons' Scene Selects for that group's helper. `tools/convert_card.py` does it.
+Both cards can be on the same dashboard while you move over.
 
 ## The page
 

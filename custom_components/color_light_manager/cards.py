@@ -15,7 +15,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
-from .const import CARD_TYPE, RECORDED_ID_PREFIX
+from .const import CARD_TYPES, RECORDED_ID_PREFIX
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -33,7 +33,7 @@ class Candidate:
 def iter_cards(node: Any):
     """Every Color Light Manager card config inside a dashboard config, at any depth."""
     if isinstance(node, dict):
-        if node.get("type") == CARD_TYPE:
+        if node.get("type") in CARD_TYPES:
             yield node
             return
         for value in node.values():

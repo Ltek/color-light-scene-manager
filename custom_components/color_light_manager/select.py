@@ -95,6 +95,7 @@ class SceneGroupSelect(SelectEntity):
             "group": self.group_id,
             "status": rt.status,
             "scene_id": rt.scene,
+            "scenes": [s["scene"] for s in rt.group["scenes"]],  # in option order (the card's scene buttons)
             "source": rt.source,
             "since": rt.since.isoformat(),
             "diverged_from": rt.diverged_from,

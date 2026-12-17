@@ -1,5 +1,27 @@
 # Changelog
 
+## v2026.12.17.14
+
+- **The Color Light & Scene Card ships with the integration** (`custom:color-light-scene-card`; the integration
+  adds it as a Dashboard resource). It is the Color Light Manager Card (v294) with its looks, layouts and editor,
+  now on the integration:
+  - **Scene Group** per card (`scene_group`, picked in the editor): scene buttons start their scene through the
+    group (`color_light_manager.apply`) and are lit while the group's select says it's on; Off for the card's
+    lights is the group's Off (`color_light_manager.off`), so only its own lights go off; a Scene Tracker shows the
+    group's scene. No more input_select writes for that group.
+  - Colours, whites and sliders for the group's lights go through `color_light_manager.turn_on` (each light's Send
+    Method). Lights outside a group get `light.turn_on` with their Send Method from the integration.
+  - Last colours and Favorites come from the integration, the same on every device and user.
+  - Without the integration the card shows one notice.
+  - The editor's Send Methods panel points at the integration's Lights tab; its Scene Groups panel is now the
+    card's Scene Group picker.
+  - It can sit on the same dashboard as the old HACS card.
+- Websocket commands for the card, open to every logged-in user: `card/subscribe` (Scene Groups, Send Methods,
+  last colours, Favorites, pushed when they change) and `card/favorites/*`. The page's commands stay admin-only.
+- The Scene Group select lists its scenes (`scenes` attribute, in option order).
+- `color_light_manager.turn_on` takes `rgbw_color` and `rgbww_color`.
+- `tools/convert_card.py`: moves an old card's YAML onto the new card.
+
 ## v2026.12.16.13
 
 - **Scene Groups from your cards** (Migration tab): each Color Light Manager card's Scene Group (the `input_select`

@@ -251,6 +251,9 @@ class SceneCopies:
             EVENT_RECORDED, {"source": scene, "copy": copy, "lights": len(entities), "replaced": replaced}
         )
         _LOGGER.info("Learned %s (%d lights)%s", scene, len(entities), f", HA copy {copy}" if copy else "")
+        from . import activity  # noqa: PLC0415
+
+        activity.action(self.hass, f"Learned {entry['name']}", f"{len(entities)} lights; {scene}", subject=scene)
         return out
 
     async def _second_pass(self, scene: str, quiet: list[str]) -> list[str]:

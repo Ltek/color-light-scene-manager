@@ -38,7 +38,7 @@ Each group has a select, `select.<name>_scene_group`. Its options are the group'
   for the rest, all at once. A light that's also in another group that's in a scene is left on (configurable). A group
   can run an Off scene instead.
 - **Matching** compares colours in xy and whites in Kelvin, converting when a bulb reports in the other mode. A
-  Zigbee2MQTT scene is matched by its learned values (Migration tab); a scene that can't be read counts as "last
+  Zigbee2MQTT scene is matched by its learned values (Learn tab); a scene that can't be read counts as "last
   started, and nothing changed since".
 
 ```yaml
@@ -97,20 +97,20 @@ Both cards can be on the same dashboard while you move over.
 
 - **Scene Groups**: each group with its scene, a chip per scene and Off, and **Why** (which lights don't match each
   scene, and by how much). Add, edit, delete, and export or import groups as JSON.
-- **Scenes** (the Scene Builder): lights with their values (On/Off, brightness, a white, a colour, or a palette colour
-  from your Color Entities). **Capture** takes what the lights are doing now; **Show on the lights** tries the values.
-  Each scene is a `scene.*` entity. It's applied in parts, all at once: one group command for each Zigbee2MQTT group
-  the scene fills (stored in the bulbs, so those lights change together), a command per light for the rest. Saving
-  sets the Z2M lights to the values, then stores them; deleting removes them from Zigbee2MQTT.
-- **Lights**: each light's **Send Method** (send a white as Kelvin, xy, hue/saturation, RGB, RGBW or RGBWW; an effect
-  in its own command), its last colour, and the shared **Favorites**.
-- **Migration**:
-  - **Scene Groups from your cards**: each card's Scene Group (the `input_select` its scene buttons set) can be made
-    into a real one; the automations and scripts that still use the old helper are listed.
-  - **Scene Inspection**: the scenes your cards use that HA can't read (Zigbee2MQTT scenes in the bulbs). **Learn**
-    plays one, waits for the lights to settle and keeps what each light did (a second pass finds the lights a scene
-    keeps off). **▶ Z2M scene** and **▶ HA** play one way only, to watch; **Compare** plays both and logs how far
-    apart the lights started. Results are kept, with Pass / Fail and **Copy report**.
+- **Scene Groups**, and below them, while any are left, **Scene Groups from your cards**: each card's old Scene Group
+  (the `input_select` its scene buttons set), to make into a real one or link to one you made; the automations and
+  scripts that still use the helper are listed.
+- **Scenes**: every scene in Home Assistant in one list (Scene Builder, Zigbee2MQTT, scenes.yaml, other), filtered by
+  source. Edit one where it lives: a Zigbee2MQTT scene is stored again in its group, a scenes.yaml scene written back.
+  Scene Builder scenes are applied in parts: one group command for each Zigbee2MQTT group the scene fills, a command
+  per light for the rest.
+- **Card Designs**: the cards' layouts, the designer and the style libraries.
+- **Lights**: Fixture Profiles, each light's profile and settings, the Palette (Color Entities) and Favorites.
+- **Learn**: the Zigbee2MQTT scenes Home Assistant can't read. **Learn** plays one, waits for the lights to settle and
+  keeps what each light did, so its Scene Group can tell when the lights are in it. **▶ Z2M scene**, **▶ HA** and
+  **Compare** play them to watch. Results are kept, with Pass / Fail and **Copy report**.
+- **Activity**: what the integration did (Actions), saw (Info: a Scene Group's scene changing, and why) and what
+  failed (Errors), plus Trace when you turn it on; each kind can go to this log, Home Assistant's log, or both.
 
 ## Zigbee2MQTT
 

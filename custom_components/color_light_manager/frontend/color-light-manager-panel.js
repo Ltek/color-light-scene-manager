@@ -3,11 +3,11 @@
 // them into scenes.yaml, compare each with its copy, and keep the results. Scene Groups: a set of lights and the
 // scenes that replace each other on them; the page edits them and shows which scene each is in, and why. Plain JS,
 // no build step.
-// Version: v2026.12.17.24
+// Version: v2026.12.17.25
 
 const DOMAIN = "color_light_manager";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const TABS = [["groups", "Scene Groups"], ["scenes", "Scenes"], ["designs", "Card Designs"], ["lights", "Lights"], ["migration", "Migration"]];
+const TABS = [["groups", "Scene Groups"], ["scenes", "Scenes"], ["designs", "Card Designs"], ["lights", "Lights"], ["learn", "Learn"], ["activity", "Activity"]];
 const DESIGN_EXPORT = "color_light_manager.designs";
 const CARD_TAG = "color-light-scene-card";
 const WHITE_FORMATS = [["", "Kelvin (default)"], ["xy", "xy"], ["hs", "Hue / saturation"], ["rgb", "RGB"], ["rgbw", "RGBW"], ["rgbww", "RGBWW"]];
@@ -35,7 +35,7 @@ class ColorLightManagerPanel extends HTMLElement {
     this._why = new Set();    // groups whose "why" list is open
     this._draft = null;       // the Scene Group being edited
     const tab = new URLSearchParams(location.search).get("tab");
-    this._tab = TABS.some(([k]) => k === tab) ? tab : "groups";
+    this._tab = tab === "migration" ? "learn" : TABS.some(([k]) => k === tab) ? tab : "groups";
     this._openDesign = new URLSearchParams(location.search).get("design");   // ?tab=designs&design=<id>: open it
   }
 
@@ -75,7 +75,7 @@ class ColorLightManagerPanel extends HTMLElement {
 
   _schedule() {
     clearTimeout(this._timer);
-    const ms = this._state?.running ? 1000 : this._tab === "groups" ? 2000 : 8000;
+    const ms = this._state?.running ? 1000 : this._tab === "groups" || this._tab === "activity" ? 2000 : 8000;
     this._timer = setTimeout(async () => { if (!document.hidden) await this._reload(); this._schedule(); }, ms);
   }
 
@@ -87,6 +87,7 @@ class ColorLightManagerPanel extends HTMLElement {
       this._state = { error: err?.message || String(err) };
     }
     if (this._tab === "designs" && !this._dcards && !this._dcardsAsked) this._loadDesignCards();
+    if (this._tab === "activity") this._loadActivity();
     if (this._openDesign && this._state?.designs) { const id = this._openDesign; this._openDesign = null; if (this._state.designs.some((d) => d.id === id)) { this._designEdit(id); return; } }
     if (!this._draft && !this._sdraft && !this._ddraft && !this._fxdraft && !this._root?.activeElement?.matches?.("input, select")) this._render();  // don't redraw while editing
   }
@@ -111,6 +112,7 @@ class ColorLightManagerPanel extends HTMLElement {
     if (act === "msg-close") { this._msg = null; this._render(); return; }
     if (act === "run") { this._send({ type: "run", data: { action: v, ...(scene ? { scene } : {}) } }); return; }
     if (act.startsWith("sx-")) { this._sxClick(act, b); return; }
+    if (act.startsWith("a-")) { this._actClick(act, b); return; }
     if (act.startsWith("s-")) { this._sceneClick(act, b); return; }
     if ((act.startsWith("l-") && act !== "l-chip" && act !== "l-chips-clear") || act.startsWith("f-")) { this._lightsClick(act, b); return; }
     if (act.startsWith("p-")) { this._paletteClick(act, b); return; }
@@ -135,7 +137,7 @@ class ColorLightManagerPanel extends HTMLElement {
     }
     if (act === "tab") {
       if (this._ddraft && this._designDirty() && !confirm("Leave the designer? Your changes to this design aren't saved.")) return;
-      this._ddraft = null; this._tab = v; if (v === "designs") this._loadDesignCards(); this._render(); this._schedule(); return;
+      this._ddraft = null; this._tab = v; if (v === "designs") this._loadDesignCards(); if (v === "activity") this._loadActivity(); this._render(); this._schedule(); return;
     }
     // Scene Groups
     const gid = b.dataset.group;
@@ -178,6 +180,7 @@ class ColorLightManagerPanel extends HTMLElement {
   _onInput(e) {
     if (e.target.dataset?.sf) { this._sceneField(e.target, false); return; }
     if (e.target.dataset?.lf) { this._lightsFilter(e.target); return; }
+    if (e.target.dataset?.aq !== undefined && e.target.dataset.aq) { this._aq = e.target.value; clearTimeout(this._aqT); this._aqT = setTimeout(() => { this._render(); const i = this._root.querySelector('[data-aq]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 200); return; }
     if (e.target.dataset?.sxq) { this._sq = e.target.value; clearTimeout(this._sqT); this._sqT = setTimeout(() => { this._render(); const i = this._root.querySelector('[data-sxq]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 200); return; }
     if ((e.target.dataset?.xm || e.target.dataset?.xp || e.target.dataset?.cal) && e.target.type !== "checkbox" && e.target.tagName !== "SELECT") { this._fxInput(e.target); return; }
     if (e.target.dataset?.pn === "name") { this._pname = e.target.value; return; }
@@ -272,6 +275,7 @@ class ColorLightManagerPanel extends HTMLElement {
       return;
     }
     if (e.target.dataset?.lo) { this._lightOverride(e.target); return; }
+    if (e.target.dataset?.atg) { this._actTarget(e.target); return; }
     if (e.target.dataset?.mlink) { if (e.target.value) this._send({ type: "migration/link_group", data: { helper: e.target.dataset.mlink, group: e.target.value } }); return; }
     if (e.target.dataset?.lp !== undefined && e.target.tagName === "SELECT") { this._lightProfile(e.target); return; }
     if (e.target.dataset?.xm || e.target.dataset?.xp || e.target.dataset?.cal) { this._fxInput(e.target); return; }
@@ -352,25 +356,26 @@ class ColorLightManagerPanel extends HTMLElement {
     let body;
     if (!st) body = `<div class="muted pad">Loading…</div>`;
     else if (st.error) body = `<div class="hc"><div class="pad">${esc(st.error)}</div></div>`;
-    else if (this._tab === "groups") body = this._draft ? this._renderEditor(st) : this._renderGroups(st);
+    else if (this._tab === "groups") body = this._draft ? this._renderEditor(st) : this._renderGroups(st) + this._renderProposals(st);
     else if (this._tab === "scenes") body = this._sdraft ? this._renderSceneEditor(st) : this._renderAllScenes(st);
     else if (this._tab === "lights") body = this._renderLights(st);
     else if (this._tab === "designs") body = this._ddraft ? this._renderDesigner(st) : this._renderDesigns(st);
-    else body = this._renderRunning(st) + this._renderCards(st) + this._renderProposals(st) + this._renderScenes(st, busy) + this._renderResults(st);
+    else if (this._tab === "activity") body = this._renderActivity(st);
+    else body = this._renderRunning(st) + this._renderScenes(st, busy) + this._renderResults(st);
     const msg = this._msg ? `<div class="msg ${this._msg.err ? "err" : ""}"><span>${esc(this._msg.text)}</span>
       <button class="icon" data-act="msg-close" title="Close">✕</button></div>` : "";
     this._main.innerHTML = `
       <div class="top">
         <div class="lead">${this._narrow ? `<button class="icon" data-act="menu" title="Menu"><svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg></button>` : ""}
           <div class="title">Color Lights &amp; Scenes</div></div>
-        <div class="tabs">${TABS.map(([k, l]) => { const todo = k === "migration" ? this._migrationTodo(st) : 0;
+        <div class="tabs">${TABS.map(([k, l]) => { const todo = k === "learn" ? this._learnTodo(st) : k === "groups" ? (st?.proposals || []).filter((x) => !x.imported).length : 0;
           return `<button class="tab ${this._tab === k ? "on" : ""} ${todo ? "todo" : ""}" data-act="tab" data-v="${k}" ${todo ? `title="${todo} to do"` : ""}>${l}</button>`; }).join("")}</div>
         <div></div>
       </div>
       ${msg}
       <div class="body">${body}
-        <div class="foot"><a href="https://github.com/Ltek/color-light-scene-manager" target="_blank" rel="noopener">⭐ Star on GitHub</a>
-          <a href="https://github.com/Ltek/color-light-scene-manager/issues" target="_blank" rel="noopener">🐛 Report an issue</a>
+        <div class="foot"><a class="star" href="https://github.com/Ltek/color-light-scene-manager" target="_blank" rel="noopener">⭐ Star on GitHub</a>
+          <a class="issue" href="https://github.com/Ltek/color-light-scene-manager/issues" target="_blank" rel="noopener">🐛 Report an issue</a>
           ${st?.version ? `<span class="ver">v${esc(st.version)}</span>` : ""}</div>
       </div>`;
     this._wireEntPick();
@@ -521,7 +526,8 @@ class ColorLightManagerPanel extends HTMLElement {
       intro: `Your Color Light Manager cards keep a room's scene in a helper that only the card's buttons set. A
         Scene Group follows the lights instead: a scene started anywhere counts, and a light changed by hand takes it out.
         A Scene Group with the same scenes counts as its replacement; one you made by hand can be picked under <b>Replaced by…</b>.
-        The helper itself is left as it is; once nothing uses it (listed above), you can delete it.` });
+        The helper itself is left as it is; once nothing uses it (listed above), you can delete it.`,
+      extra: `<span class="sub-n">· ${props.length}</span>` });
   }
 
   _renderRunning(st) {
@@ -591,7 +597,7 @@ class ColorLightManagerPanel extends HTMLElement {
         <button class="btn small" data-act="clear" ${res.length ? "" : "disabled"}>Clear</button></div>
       <div class="fold-intro muted">Newest first. For Learn, <b>Pass</b> = the scene looked as usual; for Compare,
         <b>Pass</b> = the HA one started as together as the Z2M scene. Times are when HA heard from each light.</div>
-      ${rows || `<div class="pad muted">Nothing yet. Start with Check.</div>`}`, { extra: `<span class="muted cnt">${res.length}</span>` });
+      ${rows || `<div class="pad muted">Nothing yet. Start with Check.</div>`}`, { extra: `<span class="sub-n">· ${res.length}</span>` });
   }
 }
 
@@ -789,9 +795,102 @@ const STYLE = `
   .nums input[type=checkbox], .sctl .nums input[type=checkbox] { width: auto; margin: 0; }
   .lrow > .iconbtn { margin-left: auto; }
   .srow.wide { grid-template-columns: 1fr; }
-  .foot { display: flex; gap: 16px; align-items: center; justify-content: center; margin-top: 24px; font-size: 13px; }
+  /* ── Design guide (CARD_DESIGN_SYSTEM.md §0–2, integration pages as Easy Alerts & Popups): tokens, HA cards,
+     rows, chips, icon actions, fields ── */
+  :host { --ltek-fs-group: 14px; --ltek-fs-label: 13px; --ltek-fs-body: 12px; --ltek-fs-small: 11px; --ltek-fw-semibold: 600;
+    --ltek-c-label: var(--secondary-text-color, #ccc); --ltek-c-warning: var(--warning-color, #ffb300);
+    --ltek-sp-1: 4px; --ltek-sp-2: 6px; --ltek-sp-3: 8px; --ltek-sp-4: 10px; --ltek-sp-5: 12px; --ltek-sp-6: 16px; --ltek-ctrl-pad: 6px 10px;
+    --clm-line: var(--divider-color, #444); }
+  .foot { display: flex; gap: 10px; align-items: center; justify-content: flex-start; flex-wrap: wrap; margin-top: 24px; font-size: 13px; }
   .foot a { text-decoration: none; }
-  .ver { color: var(--secondary-text-color); }
+  .foot a.star { background: linear-gradient(90deg, #f7a92b, #f4731a); color: #fff; font-weight: 700; border-radius: 20px; padding: 6px 14px;
+    box-shadow: 0 2px 6px rgba(0,0,0,.25); }
+  .foot a.issue { border: 1px solid var(--primary-color); color: var(--primary-color); border-radius: 14px; padding: 4px 12px; font-size: 12px; }
+  .ver { color: var(--secondary-text-color); margin-left: auto; }
+  /* Collapsible HA cards: the title as the card's header, a count, the chevron on the right */
+  .hc.fold { padding: 0; }
+  .fold-head { display: flex; align-items: center; gap: 8px 12px; width: 100%; background: none; border: 0; color: inherit; font: inherit;
+    cursor: pointer; padding: 4px 16px 4px 0; text-align: left; }
+  .fold-head .fold-title { margin: 12px 0 12px 16px; flex: 0 1 auto; }
+  .fold-head .sub-n, .sub-n { color: var(--secondary-text-color); font-size: 14px; font-weight: 400; }
+  .fold-head .chev { margin-left: auto; width: 9px; height: 9px; flex: none; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor;
+    transform: rotate(-45deg); transition: transform .2s; color: var(--secondary-text-color); }
+  .hc.fold.open > .fold-head .chev { transform: rotate(45deg); }
+  .fold-head .chip.todo { margin-left: auto; }
+  .fold-head .chip.todo + .chev { margin-left: 12px; }
+  .hc > .rowsbox:first-child > :first-child { border-top: 0; }
+  .hc.fold.open { box-shadow: inset 3px 0 0 var(--clm-c-theme-accent), var(--ha-card-box-shadow, 0 0 0 transparent); }
+  .hc.fold.open > :last-child { padding-bottom: 8px; }
+  .fold-intro { font-size: 14px; line-height: 1.5; margin: 0 16px 12px; color: var(--secondary-text-color); }
+  /* Chips (§2 Action buttons): rounded 16px, thin border, optional 16px icon; chosen = accent fill. Badges: the same shape, smaller */
+  .chiprow { display: flex; flex-wrap: wrap; gap: var(--ltek-sp-2); align-items: center; padding: 0 16px; margin: 0 0 var(--ltek-sp-4); }
+  .chiprow.pad1, .listhead.pad1 { padding: 0 16px; }
+  .chiplbl { color: var(--secondary-text-color); font-size: var(--ltek-fs-label); margin-right: 2px; }
+  .fchip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 16px; border: 1px solid var(--clm-line);
+    background: none; color: var(--primary-text-color); font: inherit; font-size: var(--ltek-fs-label); cursor: pointer; }
+  .fchip ha-icon { --mdc-icon-size: var(--ltek-icon-sm); }
+  .fchip .n { color: var(--secondary-text-color); }
+  .fchip:hover { border-color: var(--ltek-c-accent); background: var(--ltek-c-accent-fade-soft); }
+  .fchip.on { background: var(--ltek-c-accent); border-color: var(--ltek-c-accent); color: var(--ltek-c-on-accent); }
+  .fchip.on .n { color: inherit; opacity: .8; }
+  .fchip.clear { border-style: dashed; color: var(--secondary-text-color); }
+  .tchip, .chip { display: inline-flex; align-items: center; gap: 4px; border-radius: 16px; padding: 2px 10px; font-size: var(--ltek-fs-body);
+    font-weight: 400; line-height: 1.5; white-space: nowrap; border: 1px solid var(--clm-line); color: var(--primary-text-color); vertical-align: middle; }
+  .chip { font-size: var(--ltek-fs-label); padding: 3px 12px; }
+  .chip.todo { border-color: var(--ltek-c-warning); color: var(--ltek-c-warning); }
+  .tchip.prof, .tchip.src-builder { border-color: var(--ltek-c-accent); color: var(--ltek-c-accent); }
+  .tchip.src-z2m { border-color: var(--ltek-c-success); color: var(--ltek-c-success); }
+  .tchip.src-copy, .tchip.src-other { color: var(--secondary-text-color); }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; align-items: center; }
+  /* List rows (§2 Section rows): a 20px accent leading icon (or the light's swatch), the name, a one-line description,
+     the action icons at the right end; a light's controls on a line below */
+  .rowsbox > .lrow2, .rowsbox > .lrow3, .rowsbox > .arow { border-top: 1px solid var(--clm-line); border-bottom: 0; }
+  .lrow2, .lrow3 { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 6px 14px; align-items: center; padding: 10px 16px; }
+  .lrow2 > input:not([type=color]) { min-width: 0; }
+  .lrow3 .lctl { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; }
+  .lrow2 .lead-icon, .lrow3 .lead-icon { margin-top: 0; justify-self: center; }
+  .lname { font-size: 14px; color: var(--primary-text-color); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .linfo .sdesc code { font-size: 11.5px; }
+  .lrow2 .acticons, .lrow3 .acticons { justify-self: end; }
+  .lrow2:has(> label.nums) { grid-template-columns: 24px minmax(0, 1fr) auto auto auto; }
+  /* Fields: label content width, the control right beside it (§2 canonical row); group subtitles accent, mixed case */
+  .hc :is(input, select, textarea):not([type=checkbox], [type=radio], [type=color], [type=range]):not(#dz-libs *) {
+    font: inherit; font-size: 14px; color: var(--primary-text-color); background: var(--card-background-color, #1c1c1c);
+    border: 1px solid var(--clm-line); border-radius: var(--ltek-r-ctrl); padding: var(--ltek-ctrl-pad); box-sizing: border-box; min-width: 0; }
+  .hc :is(input, select, textarea):not([type=checkbox], [type=radio], [type=color], [type=range]):not(#dz-libs *):focus { outline: none; border-color: var(--ltek-c-accent); }
+  .listhead input[data-sxq], .listhead input[data-aq] { flex: 0 1 280px; font: inherit; font-size: 14px; color: var(--primary-text-color);
+    background: var(--card-background-color); border: 1px solid var(--clm-line); border-radius: var(--ltek-r-ctrl); padding: var(--ltek-ctrl-pad); }
+  .hc input[type=number] { width: 90px; }
+  .hc input[type=color] { width: 40px; height: 32px; padding: 2px; border: 1px solid var(--clm-line); border-radius: var(--ltek-r-ctrl); background: none; }
+  .hc input[type=checkbox] { accent-color: var(--ltek-c-accent); }
+  .pad0 input[data-lf] { width: 100%; }
+  .fxgrid { display: flex; flex-direction: column; gap: var(--ltek-sp-2); padding: 0 16px 14px; }
+  .fxgrid > label, .fxgrid > div > label { display: flex; flex-wrap: wrap; gap: var(--ltek-sp-4); align-items: center; color: var(--ltek-c-label); font-size: var(--ltek-fs-label); }
+  .fxgrid > label :is(input, select) { color: var(--primary-text-color); }
+  .fxgrid > label.chk { gap: var(--ltek-sp-3); }
+  .gsub { color: var(--clm-c-theme-accent); font-size: var(--ltek-fs-group); font-weight: var(--ltek-fw-semibold); padding-top: var(--ltek-sp-5);
+    margin-top: var(--ltek-sp-2); border-top: 1px solid var(--clm-line); }
+  .gsub:first-child { border-top: 0; padding-top: 0; }
+  .gsub .muted { font-weight: 400; color: var(--secondary-text-color); font-size: var(--ltek-fs-label); }
+  .gains label { color: var(--ltek-c-label); white-space: nowrap; }
+  .gains label span { display: inline-block; width: var(--ltek-slider-val-w, 44px); text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--primary-text-color); }
+  .nums { color: var(--ltek-c-label); font-size: var(--ltek-fs-label); }
+  .nums select, .nums input { color: var(--primary-text-color); }
+  .check { display: inline-flex; align-items: center; gap: 8px; font-size: var(--ltek-fs-label); cursor: pointer; }
+  /* Activity */
+  .arow { display: grid; grid-template-columns: 96px 20px minmax(0, 1fr); gap: 10px; padding: 8px 16px; align-items: start; }
+  .arow .when { font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .arow .aico { --mdc-icon-size: var(--ltek-icon-sm); margin-top: 2px; color: var(--secondary-text-color); }
+  .arow.error .aico, .arow.error .lname { color: var(--ltek-c-error); }
+  .arow.action .aico { color: var(--clm-c-theme-accent); }
+  .arow.trace .lname { color: var(--secondary-text-color); }
+  .arow .what { min-width: 0; overflow-wrap: anywhere; }
+  .tgrid { display: flex; flex-direction: column; padding: 0 16px 8px; }
+  .tgrow { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; padding: 8px 0; border-top: 1px solid var(--clm-line); }
+  .tgrow:first-child { border-top: 0; }
+  .tglbl { display: inline-flex; align-items: center; gap: 8px; min-width: 110px; font-size: 14px; }
+  .tglbl ha-icon { color: var(--clm-c-theme-accent); }
+  .listhead .grow { flex: 1; }
 `;
 
 // ---------------------------------------------------------------- colour helpers (swatches only)
@@ -864,7 +963,7 @@ Object.assign(ColorLightManagerPanel.prototype, {
     const q = (this._sq || "").toLowerCase().split(/\s+/).filter(Boolean);
     const shown = all.filter((x) => (!chips.size || chips.has(x.source)) && q.every((w) => `${x.name} ${x.entity_id || ""} ${x.group || ""}`.toLowerCase().includes(w)));
     const count = (k) => all.filter((x) => x.source === k).length;
-    const chipRow = Object.entries(SRC).filter(([k]) => count(k)).map(([k, [l]]) => `<button class="fchip ${chips.has(k) ? "on" : ""}" data-act="sx-chip" data-v="${k}">${l} <span class="muted">${count(k)}</span></button>`).join("");
+    const chipRow = Object.entries(SRC).filter(([k]) => count(k)).map(([k, [l, ic]]) => `<button class="fchip ${chips.has(k) ? "on" : ""}" data-act="sx-chip" data-v="${k}"><ha-icon icon="${ic}"></ha-icon>${l} <span class="n">${count(k)}</span></button>`).join("");
     const rows = shown.map((x) => {
       const [l, icon] = SRC[x.source];
       const detail = [x.entity_id ? `<code>${esc(x.entity_id)}</code>` : `<span class="muted">no entity in Home Assistant</span>`,
@@ -872,11 +971,11 @@ Object.assign(ColorLightManagerPanel.prototype, {
         x.others ? `${x.others} other entit${x.others === 1 ? "y" : "ies"}` : "",
         x.source === "z2m" ? (x.learned ? `<span class="ok">✓ learned</span>` : `<span class="warntxt">not learned</span>`) : "",
         x.part_of ? `part of the Scene Builder scene ${esc(x.part_of)}` : ""].filter(Boolean).join(" · ");
-      return `<div class="lrow3"><ha-icon icon="${esc(x.icon || icon)}"></ha-icon>
-        <div class="linfo"><div>${esc(x.name)} <span class="tchip src-${x.source}">${l}</span></div><div class="muted small">${detail}</div></div>
-        <div class="lctl acticons">${ICON_BTN("sx-play", "mdi:play", "Start it", "", "", `data-k="${esc(x.key)}"`)}
+      return `<div class="lrow3"><ha-icon class="lead-icon" icon="${esc(x.icon || icon)}"></ha-icon>
+        <div class="linfo"><div class="lname">${esc(x.name)} <span class="tchip src-${x.source}">${l}</span></div><div class="sdesc">${detail}</div></div>
+        <div class="acticons">${ICON_BTN("sx-play", "mdi:play", "Start it", "", "", `data-k="${esc(x.key)}"`)}
           ${x.editable ? ICON_BTN("sx-edit", "mdi:pencil", x.source === "z2m" ? "Edit (stored again in Zigbee2MQTT)" : x.source === "yaml" ? "Edit (written back to scenes.yaml)" : "Edit", "", "", `data-k="${esc(x.key)}"`) : ""}
-          ${x.editable && x.source !== "builder" ? ICON_BTN("sx-copy", "mdi:content-duplicate", "Copy into a new Scene Builder scene", "", "", `data-k="${esc(x.key)}"`) : ""}
+          ${x.editable && x.source !== "builder" ? ICON_BTN("sx-copy", "mdi:content-copy", "Copy into a new Scene Builder scene", "", "", `data-k="${esc(x.key)}"`) : ""}
           ${["builder", "yaml", "z2m"].includes(x.source) && !x.part_of ? ICON_BTN("sx-delete", "mdi:trash-can-outline", "Delete", "", "danger", `data-k="${esc(x.key)}" data-name="${esc(x.name)}" data-src="${x.source}"`) : ""}</div></div>`;
     }).join("");
     return `<div class="intro muted">Every scene in Home Assistant, from wherever it comes: made here (Scene Builder), stored in Zigbee2MQTT groups,
@@ -885,7 +984,7 @@ Object.assign(ColorLightManagerPanel.prototype, {
       parts: Zigbee2MQTT groups together, the other lights one by one.${st.z2m?.available ? "" : ` <b>Zigbee2MQTT isn't reachable over MQTT</b>, so its scenes aren't listed.`}</div>
       <div class="listhead"><button class="addbtn" data-act="s-new"><ha-icon icon="mdi:plus"></ha-icon>Scene</button><span class="grow"></span>
         <input data-sxq="q" value="${esc(this._sq || "")}" placeholder="Search scenes"></div>
-      ${chipRow ? `<div class="chiprow pad0"><span class="muted">Source</span>${chipRow}${chips.size ? `<button class="btn small" data-act="sx-chips-clear">All</button>` : ""}</div>` : ""}
+      ${chipRow ? `<div class="chiprow"><span class="chiplbl">Source</span>${chipRow}${chips.size ? `<button class="fchip clear" data-act="sx-chips-clear">All</button>` : ""}</div>` : ""}
       <div class="hc"><div class="rowsbox">${rows || `<div class="pad muted">${all.length ? "No scenes match." : "No scenes yet."}</div>`}</div></div>`;
   },
   async _sxClick(act, b) {
@@ -1047,10 +1146,9 @@ Object.assign(ColorLightManagerPanel.prototype, {
     this._folds ||= new Set(); this._foldsInit ||= new Set();
     if (dflt && !this._foldsInit.has(key)) { this._foldsInit.add(key); this._folds.add(key); }
     const open = this._folds.has(key);
-    return `<div class="hc fold ${open ? "open" : ""}"><button class="fold-head" data-act="fold" data-v="${esc(key)}" aria-expanded="${open}">
-        <ha-icon icon="mdi:chevron-${open ? "down" : "right"}"></ha-icon><span class="fold-title">${title}</span>
-        ${count ? `<span class="todo">${count} to do</span>` : ""}${extra}</button>
-      ${open ? `${intro ? `<div class="fold-intro muted">${intro}</div>` : ""}${body}` : ""}</div>`;
+    return `<div class="hc fold ${open ? "open" : "shut"}"><button class="fold-head" data-act="fold" data-v="${esc(key)}" aria-expanded="${open}">
+        <span class="fold-title">${title}</span>${extra}${count ? `<span class="chip todo">${count} to do</span>` : ""}<span class="chev" aria-hidden="true"></span></button>
+      ${open ? `${intro ? `<div class="fold-intro">${intro}</div>` : ""}${body}` : ""}</div>`;
   },
 
   // ---------------------------------------------------------------- Lights: Fixture Profiles, each light, Palette, Favorites
@@ -1064,7 +1162,7 @@ Object.assign(ColorLightManagerPanel.prototype, {
     return this._renderFixtureProfiles(st) + this._renderLightList(st) + this._renderPalette(st)
       + this._fold("favorites", "Favorites", `<div class="listhead pad0"><input type="color" data-fadd="c" value="#ffb347"><button class="addbtn" data-act="f-add"><ha-icon icon="mdi:plus"></ha-icon>Favorite</button></div>
         <div class="rowsbox">${favs || `<div class="pad muted">No favorites yet.</div>`}</div>`, { intro: `Colours to try out, shared by every device and user. The card's ★ saves one. When you like one, make it a
-          Color Entity (<ha-icon icon="mdi:palette-swatch-variant" style="--mdc-icon-size:16px"></ha-icon>) so buttons and scenes can use it.`, extra: `<span class="muted cnt">${(st.favorites || []).length}</span>` });
+          Color Entity (<ha-icon icon="mdi:palette-swatch-variant" style="--mdc-icon-size:16px"></ha-icon>) so buttons and scenes can use it.`, extra: `<span class="sub-n">· ${(st.favorites || []).length}</span>` });
   },
 
   _propsLabel(p) {
@@ -1086,10 +1184,10 @@ Object.assign(ColorLightManagerPanel.prototype, {
     const ps = st.fixture_profiles || [];
     if (this._fxdraft) return this._fold("fixtures", "Fixture Profiles", this._renderProfileEditor(st), { open: true });
     const rows = ps.map((p, i) => `<div class="lrow2">
-        <ha-icon icon="mdi:led-strip-variant"></ha-icon>
-        <div class="linfo"><div><b>${esc(p.name)}</b> <span class="muted">· ${p.lights} light${p.lights === 1 ? "" : "s"}</span></div>
-          <div class="muted">${[p.match?.manufacturer, p.match?.model, p.match?.device_type].filter(Boolean).map(esc).join(" · ") || "no rule: picked by hand only"}</div>
-          <div class="muted">${esc(this._propsLabel(p.props || {}))}</div></div>
+        <ha-icon class="lead-icon" icon="mdi:led-strip-variant"></ha-icon>
+        <div class="linfo"><div class="lname">${esc(p.name)} <span class="tchip">${p.lights} light${p.lights === 1 ? "" : "s"}</span></div>
+          <div class="sdesc">${[p.match?.manufacturer, p.match?.model, p.match?.device_type].filter(Boolean).map(esc).join(" · ") || "No rule: picked by hand only"}</div>
+          <div class="sdesc">${esc(this._propsLabel(p.props || {}))}</div></div>
         <span class="acticons">${ICON_BTN("x-up", "mdi:chevron-up", "Earlier (the first matching rule wins)", p.id, "", i ? "" : "disabled")}${ICON_BTN("x-down", "mdi:chevron-down", "Later", p.id, "", i < ps.length - 1 ? "" : "disabled")}
           ${ICON_BTN("x-edit", "mdi:pencil", "Edit", p.id)}${ICON_BTN("x-delete", "mdi:trash-can-outline", "Delete", p.id, "danger", `data-name="${esc(p.name)}"`)}</span></div>`).join("");
     return this._fold("fixtures", "Fixture Profiles", `<div class="listhead pad0"><button class="addbtn" data-act="x-new"><ha-icon icon="mdi:plus"></ha-icon>Fixture Profile</button><span class="grow"></span>
@@ -1097,7 +1195,7 @@ Object.assign(ColorLightManagerPanel.prototype, {
       <div class="rowsbox">${rows || `<div class="pad muted">No Fixture Profiles.</div>`}</div>`,
       { intro: `How a kind of controller wants to be driven: how a white is sent, the effect in its own command, its white range, the lowest level it
         lights at, no transition, and colour tuning. A light gets the first profile whose rule matches its device (manufacturer, model, type), or one
-        you pick for it, and can still change single settings in the list below.`, extra: `<span class="muted cnt">${ps.length}</span>` });
+        you pick for it, and can still change single settings in the list below.`, extra: `<span class="sub-n">· ${ps.length}</span>` });
   },
 
   _renderProfileEditor(st) {
@@ -1111,22 +1209,22 @@ Object.assign(ColorLightManagerPanel.prototype, {
     const cal = this._cal || {};
     return `<div class="pad0 ghead"><input class="dname" data-xm="name" value="${esc(d.name)}" placeholder="Profile name"><span class="grow"></span>
         <span class="acticons"><button class="btn" data-act="x-cancel">Cancel</button><button class="btn save ${this._fxDirty() ? "accent" : "saved"}" data-act="x-save" ${this._fxDirty() ? "" : "disabled"}>${this._fxDirty() ? "Save" : "Saved"}</button></span></div>
-      <div class="pad0 fxgrid">
-        <div class="sub">Covers lights whose device has <span class="muted">(empty = any; no rule at all = picked by hand only)</span></div>
+      <div class="fxgrid">
+        <div class="gsub">Covers lights whose device has <span class="muted">(empty = any; no rule at all = picked by hand only)</span></div>
         <label>Manufacturer <input data-xm="manufacturer" list="xm-man" value="${esc(m.manufacturer || "")}"></label>${dl("xm-man", vals("manufacturer"))}
         <label>Model <input data-xm="model" list="xm-mod" value="${esc(m.model || "")}"></label>${dl("xm-mod", vals("model"))}
         <label>Device type <select data-xm="device_type"><option value="">Any</option>${["RGBCCT", "RGBW", "RGB", "CCT", "Dimmer", "On/off"].map((t) => `<option ${m.device_type === t ? "selected" : ""}>${t}</option>`).join("")}</select></label>
         <div class="muted">${covered.length ? `Covers now: ${covered.map((e) => esc(info[e].name)).join(", ")}` : "Covers no lights now (save to see the lights a new rule covers)."}</div>
-        <div class="sub">Sending</div>
+        <div class="gsub">Sending</div>
         <label>White as <select data-xp="white">${WHITE_FORMATS.map(([v, l]) => `<option value="${v}" ${(p.white || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
         <label class="chk"><input type="checkbox" data-xp="effect_separate" ${p.effect_separate ? "checked" : ""}> Send an effect in its own command (colour first)</label>
         <label class="chk"><input type="checkbox" data-xp="no_transition" ${p.no_transition ? "checked" : ""}> No transition (for controllers that ignore it or flash with it)</label>
         <label>White range ${num("kelvin_min", 50, 1000, 10000, "min K")} – ${num("kelvin_max", 50, 1000, 10000, "max K")} <span class="muted">whites outside are clamped</span></label>
         <label>Lowest level ${num("brightness_floor", 1, 1, 254, "1–254")} <span class="muted">the level it first visibly lights at: 1 % is sent as this</span></label>
-        <div class="sub">Colour tuning</div>
+        <div class="gsub">Colour tuning</div>
         <label>White shift ${num("kelvin_offset", 50, -3000, 3000, "0")} K</label>
         <div class="gains">${gain("r")}${gain("g")}${gain("b")}</div>
-        <div class="sub">Calibrate <span class="muted">(shows a colour on a reference light and on one of these lights, with the tuning above, without saving)</span></div>
+        <div class="gsub">Calibrate <span class="muted">(shows a colour on a reference light and on one of these lights, with the tuning above, without saving)</span></div>
         <label>Reference <select data-cal="ref"><option value="">Pick a light…</option>${lightOpts(cal.ref)}</select></label>
         <label>This profile's light <select data-cal="test"><option value="">Pick a light…</option>${lightOpts(cal.test, covered.length ? covered : null)}</select></label>
         <label>Colour <input type="color" data-cal="c" value="${cal.c || "#ffffff"}"> or white <input type="number" data-cal="k" min="2000" max="6500" step="100" value="${cal.k || ""}" placeholder="K"> at <input type="number" data-cal="b" min="1" max="100" value="${cal.b || 60}"> %</label>
@@ -1206,18 +1304,18 @@ Object.assign(ColorLightManagerPanel.prototype, {
       if (selL.length && !selL.some((l) => (x.labels || []).includes(l))) return false;
       return q.every((w) => `${e} ${x.name} ${x.manufacturer} ${x.model}`.toLowerCase().includes(w));
     });
-    const chip = (k, label) => `<button class="fchip ${chips.has(k) ? "on" : ""}" data-act="l-chip" data-v="${esc(k)}">${esc(label)}</button>`;
+    const chip = (k, label) => `<button class="fchip ${chips.has(k) ? "on" : ""}" data-act="l-chip" data-v="${esc(k)}"><ha-icon icon="${k.startsWith("a:") ? "mdi:texture-box" : "mdi:label-outline"}"></ha-icon>${esc(label)}</button>`;
     const rows = shown.slice(0, 200).map((e) => {
       const x = info[e], o = x.overrides || {}, eff = x.effective || {}, lc = last[e];
       const prof = x.profile ? ps.find((p) => p.id === x.profile) : null, pp = (prof && prof.props) || {};
       const whiteFrom = o.white !== undefined ? "" : pp.white ? ` (${pp.white}, from ${esc(prof.name)})` : " (Kelvin)";
       const effFrom = o.effect_separate !== undefined ? "" : pp.effect_separate ? ` (separately, from ${esc(prof.name)})` : " (together)";
-      return `<div class="lrow3">
+      return `<div class="lrow3 light">
         <span class="sw big" style="background:${lc ? targetCss(lc) : "transparent"}" title="${lc ? `Last colour, ${esc(day(lc.at))} ${esc(time(lc.at))}` : "No colour seen yet"}"></span>
-        <div class="linfo"><div>${esc(x.name)}</div><code>${esc(e)}</code>
+        <div class="linfo"><div class="lname">${esc(x.name)}</div><div class="sdesc"><code>${esc(e)}</code>${x.manufacturer || x.model ? ` · ${esc([x.manufacturer, x.model].filter(Boolean).join(" · "))}` : ""}</div>
           <div class="chips">${x.device_type ? `<span class="tchip">${esc(x.device_type)}</span>` : ""}${x.area ? `<span class="tchip area">${esc(x.area)}</span>` : ""}
             ${prof ? `<span class="tchip prof" title="${x.profile_how === "rule" ? "By its rule" : "Picked for this light"}">${esc(prof.name)}${x.profile_how === "chosen" ? " ✎" : ""}</span>` : ""}
-            ${x.manufacturer || x.model ? `<span class="muted small">${esc([x.manufacturer, x.model].filter(Boolean).join(" · "))}</span>` : ""}</div></div>
+</div></div>
         <div class="lctl"><label class="nums">Profile <select data-lp="${esc(e)}"><option value="" ${x.profile_how !== "chosen" && x.profile_how !== "none" ? "selected" : ""}>Auto${x.profile_how === "rule" ? ` (${esc(pname(x.profile))})` : " (none matches)"}</option>
           ${ps.map((p) => `<option value="${esc(p.id)}" ${x.profile_how === "chosen" && x.profile === p.id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}<option value="none" ${x.profile_how === "none" ? "selected" : ""}>None</option></select></label>
         <label class="nums" title="How this light's controller wants a white sent">White as <select data-lo="white" data-e="${esc(e)}"><option value="" ${o.white === undefined ? "selected" : ""}>Default${whiteFrom}</option>
@@ -1229,13 +1327,13 @@ Object.assign(ColorLightManagerPanel.prototype, {
     const set = Object.values(info).filter((x) => Object.keys(x.overrides || {}).length).length;
     return this._fold("lights", "Lights", `
         <div class="pad0"><input data-lf="q" value="${esc(this._lq || "")}" placeholder="Search lights, manufacturers, models"></div>
-        ${areas.length ? `<div class="chiprow pad0"><span class="muted">Areas</span>${areas.map((a) => chip(`a:${a}`, a)).join("")}</div>` : ""}
-        ${labels.length ? `<div class="chiprow pad0"><span class="muted">Labels</span>${labels.map((l) => chip(`l:${l}`, l)).join("")}</div>` : ""}
-        ${chips.size ? `<div class="pad0"><button class="btn small" data-act="l-chips-clear">Clear the filters</button> <span class="muted">${shown.length} of ${all.length} lights</span></div>` : ""}
+        ${areas.length ? `<div class="chiprow"><span class="chiplbl">Areas</span>${areas.map((a) => chip(`a:${a}`, a)).join("")}</div>` : ""}
+        ${labels.length ? `<div class="chiprow"><span class="chiplbl">Labels</span>${labels.map((l) => chip(`l:${l}`, l)).join("")}</div>` : ""}
+        ${chips.size ? `<div class="chiprow"><button class="fchip clear" data-act="l-chips-clear">Clear the filters</button><span class="sub-n">${shown.length} of ${all.length} lights</span></div>` : ""}
         <div class="rowsbox">${rows || `<div class="pad muted">No lights match.</div>`}${shown.length > 200 ? `<div class="pad muted">${shown.length - 200} more: search or pick an area to narrow.</div>` : ""}</div>`,
       { intro: `Each light's Fixture Profile and how it's driven, used for everything this integration sends (scenes, the card, automations and voice
         through its actions). "Default" takes the light's profile (or the plain default, Kelvin and the effect together); a setting here is this light's own.
-        The swatch is its last colour, the same on every device.`, extra: `<span class="muted cnt">${all.length}${set ? ` · ${set} with their own settings` : ""}</span>` });
+        The swatch is its last colour, the same on every device.`, extra: `<span class="sub-n">· ${all.length}${set ? `, ${set} with their own settings` : ""}</span>` });
   },
   _lightOverride(t) {
     const k = t.dataset.lo, e = t.dataset.e;
@@ -1431,6 +1529,56 @@ Object.assign(ColorLightManagerPanel.prototype, {
     }
   },
 
+  // ---------------------------------------------------------------- Activity
+  async _loadActivity() {
+    if (this._actBusy) return;
+    this._actBusy = true;
+    try { const r = await this._hass.callWS({ type: `${DOMAIN}/activity/get` }); this._act = r.activity; this._actT = r.activity_targets; }
+    catch (err) { this._msg = { err: true, text: err?.message || String(err) }; }
+    this._actBusy = false;
+    if (this._tab === "activity" && !this._root?.activeElement?.matches?.("input, select")) this._render();
+  },
+  _renderActivity(st) {
+    const CAT = { error: ["Errors", "mdi:alert-circle-outline"], action: ["Actions", "mdi:gesture-tap"], info: ["Info", "mdi:information-outline"], trace: ["Trace", "mdi:magnify-scan"] };
+    const all = this._act || [], t = this._actT || { log: {}, ha: {} };
+    const chips = this._achips ||= new Set();
+    const q = (this._aq || "").toLowerCase().split(/\s+/).filter(Boolean);
+    const shown = all.filter((e) => (!chips.size || chips.has(e.cat)) && q.every((w) => `${e.what} ${e.detail || ""}`.toLowerCase().includes(w)));
+    const n = (c) => all.filter((e) => e.cat === c).length;
+    const rows = shown.slice(0, 300).map((e) => `<div class="arow ${e.cat}"><div class="when">${esc(time(e.at))}<div class="sdesc">${esc(day(e.at))}</div></div>
+        <ha-icon class="aico" icon="${CAT[e.cat]?.[1] || "mdi:circle-small"}" title="${esc(CAT[e.cat]?.[0] || e.cat)}"></ha-icon>
+        <div class="what"><div class="lname">${esc(e.what)}${e.count > 1 ? ` <span class="tchip">×${e.count}</span>` : ""}</div>${e.detail ? `<div class="sdesc">${esc(e.detail)}</div>` : ""}</div></div>`).join("");
+    const grid = Object.entries(CAT).map(([c, [l, ic]]) => `<div class="tgrow"><span class="tglbl"><ha-icon icon="${ic}"></ha-icon>${l}</span>
+        <label class="check"><input type="checkbox" data-atg="log:${c}" ${t.log?.[c] ? "checked" : ""}> This log</label>
+        <label class="check"><input type="checkbox" data-atg="ha:${c}" ${t.ha?.[c] ? "checked" : ""}> Home Assistant's log</label></div>`).join("");
+    return `<div class="intro">What Color Light & Scene Manager did (Actions), what it saw (Info: a Scene Group's scene changing, and why), what failed
+        (Errors), and, when you turn it on, the detail to follow a problem (Trace: every check with its reasons, each command sent). The newest first; the
+        last 500 are kept.</div>
+      ${this._fold("act-where", "What's logged, where", `<div class="tgrid">${grid}</div>`, { intro: `Each kind can go to this log, to Home Assistant's log, or both. Trace is a lot: turn it on while you look into something.` })}
+      <div class="hc"><div class="listhead pad1"><input data-aq="q" value="${esc(this._aq || "")}" placeholder="Search the log"><span class="grow"></span>
+          ${ICON_BTN("a-copy", "mdi:content-copy", "Copy what's shown")}${ICON_BTN("a-clear", "mdi:trash-can-outline", "Clear the log", "", "danger", all.length ? "" : "disabled")}</div>
+        <div class="chiprow pad1">${Object.entries(CAT).map(([c, [l, ic]]) => `<button class="fchip ${chips.has(c) ? "on" : ""}" data-act="a-chip" data-v="${c}"><ha-icon icon="${ic}"></ha-icon>${l} <span class="n">${n(c)}</span></button>`).join("")}
+          ${chips.size ? `<button class="fchip clear" data-act="a-chips-clear">All</button>` : ""}</div>
+        <div class="rowsbox">${rows || `<div class="pad muted">${this._act ? (all.length ? "Nothing matches." : "Nothing logged yet.") : "Loading…"}</div>`}${shown.length > 300 ? `<div class="pad muted">${shown.length - 300} more: search or pick a kind.</div>` : ""}</div></div>`;
+  },
+  async _actClick(act, b) {
+    if (act === "a-chip") { const v = b.dataset.v; this._achips ||= new Set(); this._achips.has(v) ? this._achips.delete(v) : this._achips.add(v); this._render(); return; }
+    if (act === "a-chips-clear") { this._achips = new Set(); this._render(); return; }
+    if (act === "a-clear") { if (!confirm("Clear the Activity log?")) return; const r = await this._hass.callWS({ type: `${DOMAIN}/activity/clear` }); this._act = r.activity; this._render(); return; }
+    if (act === "a-copy") {
+      const chips = this._achips || new Set(), q = (this._aq || "").toLowerCase().split(/\s+/).filter(Boolean);
+      const text = (this._act || []).filter((e) => (!chips.size || chips.has(e.cat)) && q.every((w) => `${e.what} ${e.detail || ""}`.toLowerCase().includes(w)))
+        .map((e) => `${e.at}  ${e.cat.toUpperCase().padEnd(6)} ${e.what}${e.count > 1 ? ` (×${e.count})` : ""}${e.detail ? `\n    ${e.detail}` : ""}`).join("\n");
+      this._dialog("The Activity log", text || "(empty)", { note: `Color Light & Scene Manager v${this._state?.version || ""}` });
+    }
+  },
+  async _actTarget(t) {
+    const [where, cat] = t.dataset.atg.split(":");
+    try { const r = await this._hass.callWS({ type: `${DOMAIN}/activity/targets`, targets: { [where]: { [cat]: t.checked } } }); this._actT = r.activity_targets; this._act = r.activity; }
+    catch (err) { this._msg = { err: true, text: err?.message || String(err) }; }
+    this._render();
+  },
+
   // ---------------------------------------------------------------- Lights: the palette (Color Entities)
   // Color Entities (color.* from the Color helper; legacy input_color.*) are the shared colours: a card button linked
   // to one, and a Scene Builder scene that uses one, follow it. Made here through the helper's own config flow, the
@@ -1451,7 +1599,7 @@ Object.assign(ColorLightManagerPanel.prototype, {
       const u = use[p.entity_id] || [];
       return `<div class="lrow2">
         <span class="sw big" style="background:${targetCss({ state: "on", ...v })}"></span>
-        <div class="linfo"><div>${esc(p.name)}</div><code>${esc(p.entity_id)}</code>${u.length ? `<div class="muted">Used by ${u.map(esc).join(", ")}</div>` : ""}</div>
+        <div class="linfo"><div class="lname">${esc(p.name)}</div><div class="sdesc"><code>${esc(p.entity_id)}</code>${u.length ? ` · used by ${u.map(esc).join(", ")}` : ""}</div></div>
         <label class="nums" title="Colour">${white ? `<input type="number" min="1000" max="10000" step="50" data-pe="k" data-e="${esc(p.entity_id)}" value="${v.color_temp_kelvin}"> K`
           : `<input type="color" data-pe="c" data-e="${esc(p.entity_id)}" value="${col}">`}</label>
         <label class="nums" title="Brightness stored on the entity (blank = none)"><input type="number" min="1" max="100" data-pe="b" data-e="${esc(p.entity_id)}" value="${bri}" placeholder="—"> %</label>
@@ -1459,12 +1607,13 @@ Object.assign(ColorLightManagerPanel.prototype, {
           ${ICON_BTN("p-delete", "mdi:trash-can-outline", "Delete", p.entity_id, "danger", `data-e="${esc(p.entity_id)}" data-name="${esc(p.name)}" data-used="${u.length}"`)}</span></div>`;
     }).join("");
     const colorOk = (this._hass?.config?.components || []).some((c) => c === "color" || c === "input_color");
-    return `<div class="hc"><div class="fold-title">Palette (Color Entities)</div>
-        <div class="fold-intro muted">Shared colours: a card button linked to one, and a scene here that uses one, follow it. Change a colour
-          here and every linked button changes with it.${colorOk ? "" : ` <b>The Color helper isn't installed</b>, so new ones can't be made here.`}</div>
+    return this._fold("palette", "Palette (Color Entities)", `
         <div class="listhead pad0"><input data-pn="name" placeholder="New colour's name (e.g. Theater Golden)" value="${esc(this._pname || "")}">
           <input type="color" data-pn="c" value="#ffb347"><button class="addbtn" data-act="p-add" ${colorOk ? "" : "disabled"}><ha-icon icon="mdi:plus"></ha-icon>Colour</button></div>
-        <div class="rowsbox">${rows || `<div class="pad muted">No Color Entities yet.</div>`}</div></div>`;
+        <div class="rowsbox">${rows || `<div class="pad muted">No Color Entities yet.</div>`}</div>`,
+      { intro: `Shared colours: a card button linked to one, and a scene here that uses one, follow it. Change a colour
+          here and every linked button changes with it.${colorOk ? "" : ` <b>The Color helper isn't installed</b>, so new ones can't be made here.`}`,
+        extra: `<span class="sub-n">· ${pal.length}</span>` });
   },
   async _paletteSet(id, patch) {
     const v = ((this._state.palette || []).find((p) => p.entity_id === id) || {}).value || {};
@@ -1587,49 +1736,11 @@ Object.assign(ColorLightManagerPanel.prototype, {
     } catch (err) { this._msg = { err: true, text: err?.message || String(err) }; this._render(); }
   },
 
-  // ---------------------------------------------------------------- Migration: what each card used, and where it is now
-  _renderCards(st) {
-    const cards = st.cards || [];
-    if (!cards.length) return "";
-    const pal = new Set((st.palette || []).map((p) => p.entity_id));
-    const ok = (t) => `<span class="ok">✓ ${t}</span>`, todo = (t) => `<span class="warntxt">${t}</span>`, na = (t) => `<span class="muted">${t}</span>`;
-    let methodsLeft = 0;
-    const rows = cards.map((c) => {
-      const isNew = c.type === "custom:color-light-scene-card";
-      const made = Object.values(c.helpers_made || {}).filter(Boolean).length;
-      const items = [
-        ["Card", isNew ? ok("Color Light &amp; Scene Card") : todo("old card: <b>Card Designs</b> → Move to the integration")],
-        ["Scene Group", c.scene_group ? (c.scene_group_ok ? ok(`<code>${esc(c.scene_group)}</code>`) : todo(`<code>${esc(c.scene_group)}</code> isn't there`))
-          : c.helpers.length ? (made === c.helpers.length ? todo(`made from ${c.helpers.map((h) => `<code>${esc(h)}</code>`).join(", ")}: set it as the card's Scene Group`)
-            : todo(`uses ${c.helpers.map((h) => `<code>${esc(h)}</code>`).join(", ")}: make a Scene Group below`)) : na("none used")],
-        ["Send Methods", Object.keys(c.methods_all || {}).length ? (c.methods_missing.length ? (methodsLeft += c.methods_missing.length, todo(`${c.methods_missing.length} light${c.methods_missing.length === 1 ? "" : "s"} not copied yet`))
-          : ok("on the Lights tab")) : na("none set on the card")],
-        ["Colours", c.color_entities.length ? (c.color_entities.every((e) => pal.has(e)) ? ok(`${c.color_entities.length} in the Palette`) : todo(`missing: ${c.color_entities.filter((e) => !pal.has(e)).map(esc).join(", ")}`)) : na("none linked")],
-        ["Scenes", c.scenes.length ? ok(`${c.scenes.length} on its buttons`) : na("none")],
-        ["Fixture Profiles", c.profiles.length ? todo(`${c.profiles.length} still used (they keep working; no longer edited)`) : na("none used")],
-      ];
-      return `<div class="srow scene"><div class="sinfo"><div class="stitle">${esc(c.title || "Card")} <span class="muted">· ${esc(c.dashboard)}${c.view ? ` / ${esc(c.view)}` : ""} · ${c.buttons} buttons</span></div>
-        ${items.map(([k, v]) => `<div class="sdesc"><b>${k}:</b> ${v}</div>`).join("")}</div></div>`;
-    }).join("");
-    return this._fold("m-cards", "From your cards", `
-      ${methodsLeft ? `<div class="listhead pad0"><button class="btn small accent" data-act="m-methods">Copy the cards' Send Methods to the Lights tab</button>
-        <span class="muted">Only lights with no Send Method set there yet.</span></div>` : ""}
-      <div class="rowsbox">${rows}</div>`, { count: this._cardsTodo(st),
-      intro: `Every Color Light Manager card on your dashboards, and where what it used lives now: Scene Groups (Scene Groups
-        tab), Send Methods and Fixture Profiles, the Palette and Favorites (Lights tab), scenes (Scenes tab), its layout (Card Designs). Favorites a
-        browser kept for the old card move here the first time the new card loads in that browser (${(st.favorites || []).length} here now).` });
-  },
-  // What's left to do on the Migration tab (its border shows while there's any).
-  _cardsTodo(st) {
-    const pal = new Set((st.palette || []).map((p) => p.entity_id));
-    return (st.cards || []).reduce((n, c) => n + (c.type !== "custom:color-light-scene-card" ? 1 : 0)
-      + ((c.methods_missing || []).length ? 1 : 0) + (c.color_entities || []).filter((e) => !pal.has(e)).length, 0);
-  },
-  _migrationTodo(st) {
+  // What's left to do on the Learn tab (its border shows while there's any).
+  _learnTodo(st) {
     if (!st || st.error) return 0;
     const scenes = st.scenes || [];
-    return this._cardsTodo(st) + (st.proposals || []).filter((p) => !p.imported).length
-      + scenes.filter((x) => !x.learned).length + (scenes.some((x) => x.copy_entity_id) ? 1 : 0);
+    return scenes.filter((x) => !x.learned).length + (scenes.some((x) => x.copy_entity_id) ? 1 : 0);
   },
 
   _lightsFilter(t) {

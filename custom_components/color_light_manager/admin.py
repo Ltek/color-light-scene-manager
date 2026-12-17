@@ -89,14 +89,49 @@ def _run_ws(fn):
     """A websocket command that runs fn(hass, msg) -> extra result fields, then answers with the page's state."""
 
     async def handler(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+        from . import activity  # noqa: PLC0415
+
         try:
             extra = await fn(hass, msg) or {}
         except HomeAssistantError as err:
+            activity.error(hass, f"{msg['type'].split('/', 1)[1].replace('/', ' ').replace('_', ' ')}: didn't work", str(err))
             connection.send_error(msg["id"], "failed", str(err))
             return
+        if (what := _ACTIONS.get(msg["type"].split("/", 1)[1])) is not None:
+            try:
+                line, detail = what(hass, msg, extra)
+                if line:
+                    activity.action(hass, line, detail)
+            except Exception:  # noqa: BLE001 - a log line never breaks a command
+                pass
         connection.send_result(msg["id"], {**state(hass), **extra})
 
     return handler
+
+
+def _name(v: Any) -> str:
+    return str((v or {}).get("name") or "") if isinstance(v, dict) else str(v or "")
+
+
+# Commands worth an Activity entry: (line, detail) from the message and the answer.
+_ACTIONS = {
+    "scenes/save": lambda h, m, r: (f"Scene saved: {_name(m['scene'])}", f"{len(m['scene'].get('lights') or {})} lights (Scene Builder)"),
+    "scenes/delete": lambda h, m, r: (f"Scene deleted: {m['scene_id']}", "Scene Builder"),
+    "scenes/save_in_place": lambda h, m, r: (f"Scene saved: {m['name']}", "stored again in Zigbee2MQTT group "
+                                             f"{m['target'].get('group')}, scene {m['target'].get('scene_id')}" if m['target'].get('kind') == 'z2m'
+                                             else "written to scenes.yaml"),
+    "scenes/delete_any": lambda h, m, r: (f"Scene deleted: {m['key']}", ""),
+    "designs/save": lambda h, m, r: (f"Card design saved: {_name(m['design'])}", ""),
+    "designs/delete": lambda h, m, r: (f"Card design deleted: {m['design']}", ""),
+    "designs/move": lambda h, m, r: (f"Card moved to the design {r['moved']['design']}", f"{m.get('url') or 'lovelace'}; backup {r['moved']['backup']}"),
+    "designs/import": lambda h, m, r: ("Cards imported as designs", f"{len(r['imported_designs']['added'])} new"),
+    "fixtures/save": lambda h, m, r: (f"Fixture Profile saved: {_name(m['profile'])}", str(m['profile'].get('props') or {})),
+    "fixtures/delete": lambda h, m, r: (f"Fixture Profile deleted: {m['profile']}", ""),
+    "fixtures/assign": lambda h, m, r: (f"Fixture Profile {m.get('profile') or 'by its rules'} for {', '.join(m['lights'])}", ""),
+    "lights/override": lambda h, m, r: (f"Light settings: {', '.join(m['lights'])}", str(m['patch'])),
+    "migration/import_group": lambda h, m, r: (f"Scene Group made from {m['helper']}", ""),
+    "migration/link_group": lambda h, m, r: (f"{m['group']} replaces {m['helper']}", ""),
+}
 
 
 def _cmd(type_: str, schema: dict, fn):
@@ -302,7 +337,30 @@ async def _sx_play(hass, msg):
     await async_play(hass, msg["key"])
 
 
+async def _act_get(hass, msg):
+    from . import activity  # noqa: PLC0415
+
+    return {"activity": activity.entries(hass), "activity_targets": activity.targets(hass)}
+
+
+async def _act_clear(hass, msg):
+    from . import activity  # noqa: PLC0415
+
+    activity.clear(hass)
+    return {"activity": [], "activity_targets": activity.targets(hass)}
+
+
+async def _act_targets(hass, msg):
+    from . import activity  # noqa: PLC0415
+
+    t = activity.set_targets(hass, msg["targets"])
+    return {"activity": activity.entries(hass), "activity_targets": t}
+
+
 BUILDER_COMMANDS = [
+    _cmd("activity/get", {}, _act_get),
+    _cmd("activity/clear", {}, _act_clear),
+    _cmd("activity/targets", {vol.Required("targets"): dict}, _act_targets),
     _cmd("scenes/load", {vol.Required("key"): str}, _sx_load),
     _cmd("scenes/save_in_place", {vol.Required("target"): dict, vol.Required("name"): str, vol.Optional("icon"): vol.Any(None, str),
                                   vol.Required("lights"): dict}, _sx_save),

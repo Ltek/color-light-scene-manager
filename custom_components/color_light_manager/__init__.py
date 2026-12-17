@@ -164,6 +164,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    from . import activity  # noqa: PLC0415
+
+    await activity.async_load(hass)
     copies = SceneCopies(hass, dict(entry.options))
     await copies.async_load()
     hass.data[DOMAIN] = copies
@@ -265,6 +268,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.data.pop(DATA_BUILT, None)
         if (lights := hass.data.pop(DATA_LIGHTS, None)) is not None:
             await lights.async_flush()
+        from . import activity  # noqa: PLC0415
+
+        await activity.async_flush(hass)
         from .card import SIGNAL_CARD_RELOADED  # noqa: PLC0415
 
         async_dispatcher_send(hass, SIGNAL_CARD_RELOADED)

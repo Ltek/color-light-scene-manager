@@ -164,7 +164,14 @@ class Z2M:
     async def _send(self, group: str, payload: dict[str, Any]) -> None:
         from homeassistant.components import mqtt  # noqa: PLC0415
 
-        await mqtt.async_publish(self.hass, f"{self.base}/{group}/set", json.dumps(payload))
+        from . import activity  # noqa: PLC0415
+
+        try:
+            await mqtt.async_publish(self.hass, f"{self.base}/{group}/set", json.dumps(payload))
+        except Exception as err:
+            activity.error(self.hass, f"Zigbee2MQTT {group}: not sent", f"{payload}: {err}")
+            raise
+        activity.trace(self.hass, f"Zigbee2MQTT {group}: sent", json.dumps(payload))
 
     async def async_off(self, group: str, transition: float | None = None) -> None:
         payload: dict[str, Any] = {"state": "OFF"}

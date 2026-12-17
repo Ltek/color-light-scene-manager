@@ -330,6 +330,17 @@ class SceneGroup:
 
     @callback
     def evaluate(self, after_apply: bool = False) -> None:
+        self._evaluate(after_apply)
+        from . import activity  # noqa: PLC0415
+
+        if activity.tracing(self.hass):
+            parts = [f"{self.scene_name(s)} {'✓' if r.ok else '✗ ' + '; '.join(r.reasons[:2]) if r.readable else '(last started)'}"
+                     for s, r in self.results.items()]
+            activity.trace(self.hass, f"{self.group['name']}: checked → {self.current_option()}",
+                           f"{self.lights_on}/{len(self.lights)} on; " + " | ".join(parts), subject=self.id)
+
+    @callback
+    def _evaluate(self, after_apply: bool = False) -> None:
         prev = self.current_option()
         avail = [e for e in self.lights if (s := self.hass.states.get(e)) and s.state not in UNAVAILABLE]
         self.lights_on = sum(1 for e in avail if self.hass.states.get(e).state == STATE_ON)
@@ -381,15 +392,30 @@ class SceneGroup:
             self.hass.bus.async_fire(
                 EVENT_SCENE_CHANGED, {"group": self.id, "from": prev, "to": now, "source": self.source}
             )
+            from . import activity  # noqa: PLC0415
+
+            why = ""
+            if now == OPTION_NONE and self.diverged_from:
+                why = ((self.results.get(self.diverged_from) or SceneResult("", True, False)).reasons or ["a light changed"])[0]
+            activity.info(self.hass, f"{self.group['name']}: {prev} → {now}",
+                          "; ".join(x for x in (f"by {self.source}" if self.source else "", why) if x), subject=self.id)
         async_dispatcher_send(self.hass, signal_group(self.id))
 
     # ---- actions
     async def async_apply(self, scene: str, source: str = "card", transition: float | None = None) -> None:
         if scene not in [s["scene"] for s in self.group["scenes"]]:
             raise ServiceValidationError(f"{scene} isn't one of {self.group['name']}'s scenes")
+        from . import activity  # noqa: PLC0415
+
         t = transition if transition is not None else self.group.get("transition")
         self._start_applying(scene, source, t)
-        await self.manager.source.async_apply(scene, t)
+        try:
+            await self.manager.source.async_apply(scene, t)
+        except Exception as err:
+            activity.error(self.hass, f"{self.group['name']}: {self.scene_name(scene)} didn't start", str(err), subject=self.id)
+            raise
+        activity.action(self.hass, f"{self.group['name']}: {self.scene_name(scene)} started",
+                        "; ".join(x for x in (f"by {source}", f"transition {t} s" if t else "", scene) if x), subject=self.id)
 
     def off_lights(self) -> list[str]:
         """The group's lights that Off turns off (on now, and not in use by another group unless allowed)."""
@@ -408,13 +434,26 @@ class SceneGroup:
         return out
 
     async def async_off(self, transition: float | None = None) -> None:
+        from . import activity  # noqa: PLC0415
+
         if self.group.get("off_scene"):
             await self.manager.source.async_apply(self.group["off_scene"], transition)
+            activity.action(self.hass, f"{self.group['name']}: Off", f"its Off scene {self.group['off_scene']}", subject=self.id)
             return
         ids = self.off_lights()
         if not ids:
+            activity.info(self.hass, f"{self.group['name']}: Off", "nothing was on", subject=self.id)
             return
-        await self.manager.async_lights_off(ids, transition)
+        z2m = self.manager.z2m
+        used, left = z2m.cover(ids) if z2m and z2m.available else ([], list(ids))
+        try:
+            await self.manager.async_lights_off(ids, transition)
+        except Exception as err:
+            activity.error(self.hass, f"{self.group['name']}: Off didn't work", str(err), subject=self.id)
+            raise
+        activity.action(self.hass, f"{self.group['name']}: Off", "; ".join(x for x in (
+            f"Zigbee2MQTT group {', '.join(g.name for g in used)}" if used else "",
+            f"{len(left)} light{'' if len(left) == 1 else 's'} by light.turn_off" if left else "") if x), subject=self.id)
 
     async def async_turn_on(self, data: dict[str, Any], lights: list[str] | None = None) -> None:
         ids = expand_lights(self.hass, lights, []) if lights else list(self.lights)
@@ -495,6 +534,12 @@ class SceneGroupManager:
                 await self.hass.services.async_call("light", "turn_on", {ATTR_ENTITY_ID: group, "effect": effect},
                                                     blocking=True)
 
+        from . import activity  # noqa: PLC0415
+
+        if activity.tracing(self.hass):
+            for d, g, e in batches.values():
+                activity.trace(self.hass, f"light.turn_on: {len(g)} light{'' if len(g) == 1 else 's'}",
+                               f"{', '.join(g)} ← {d}{f' then effect {e}' if e else ''}")
         await asyncio.gather(*(_send(d, g, e) for d, g, e in batches.values()))
 
     async def async_load(self) -> None:

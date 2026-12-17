@@ -1,5 +1,21 @@
 # Changelog
 
+## v2026.12.17.25
+
+- **Activity tab** (new): what Color Light & Scene Manager did (Actions: scenes started, Off and how it reached the
+  lights, scenes stored or written, scenes learned, designs and Fixture Profiles saved, cards moved), what it saw
+  (Info: a Scene Group's scene changing, from what to what, by whom, and why it left a scene), what failed (Errors), and
+  Trace when you turn it on (every check with its reasons, each light command and Zigbee2MQTT message). Each kind can
+  go to this log, Home Assistant's log, or both (defaults: Errors, Actions, Info here; Errors in Home Assistant's).
+  Search, filter chips, Copy, Clear; the last 500 are kept, a repeat within a minute is counted.
+- **Migration is gone**: **Learn** (the Zigbee2MQTT scenes to learn, with Results) replaces it; **Scene Groups from your
+  cards** moved to the bottom of the Scene Groups tab. The cards themselves are on Card Designs. The tab with something
+  left to do has the accent border.
+- **The page follows the design guide**: every section is a collapsible card (title, count, chevron on the right,
+  accent edge when open), including the Palette; filter chips with icons and counts, badges in the same shape; list
+  rows with a leading icon or swatch, a one-line description and the action icons at the right end; fields with the
+  label beside the control and accent group subtitles; slider readouts bold; the footer's Star and Report pills.
+
 ## v2026.12.17.24
 
 - **Scenes tab: every scene in one list**, with a chip for where each comes from (Scene Builder, Zigbee2MQTT,

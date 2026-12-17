@@ -3,7 +3,7 @@
 // them into scenes.yaml, compare each with its copy, and keep the results. Scene Groups: a set of lights and the
 // scenes that replace each other on them; the page edits them and shows which scene each is in, and why. Plain JS,
 // no build step.
-// Version: v2026.12.17.19
+// Version: v2026.12.17.20
 
 const DOMAIN = "color_light_manager";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -269,6 +269,7 @@ class ColorLightManagerPanel extends HTMLElement {
       return;
     }
     if (e.target.dataset?.lo) { this._lightOverride(e.target); return; }
+    if (e.target.dataset?.mlink) { if (e.target.value) this._send({ type: "migration/link_group", data: { helper: e.target.dataset.mlink, group: e.target.value } }); return; }
     if (e.target.dataset?.lp !== undefined && e.target.tagName === "SELECT") { this._lightProfile(e.target); return; }
     if (e.target.dataset?.xm || e.target.dataset?.xp || e.target.dataset?.cal) { this._fxInput(e.target); return; }
     if (e.target.dataset?.fn) { this._favRename(e.target); return; }
@@ -359,7 +360,8 @@ class ColorLightManagerPanel extends HTMLElement {
       <div class="top">
         <div class="lead">${this._narrow ? `<button class="icon" data-act="menu" title="Menu"><svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg></button>` : ""}
           <div class="title">Color Lights &amp; Scenes</div></div>
-        <div class="tabs">${TABS.map(([k, l]) => `<button class="tab ${this._tab === k ? "on" : ""}" data-act="tab" data-v="${k}">${l}</button>`).join("")}</div>
+        <div class="tabs">${TABS.map(([k, l]) => { const todo = k === "migration" ? this._migrationTodo(st) : 0;
+          return `<button class="tab ${this._tab === k ? "on" : ""} ${todo ? "todo" : ""}" data-act="tab" data-v="${k}" ${todo ? `title="${todo} to do"` : ""}>${l}</button>`; }).join("")}</div>
         <div></div>
       </div>
       ${msg}
@@ -507,14 +509,15 @@ class ColorLightManagerPanel extends HTMLElement {
     const rows = props.map((p) => `<div class="srow scene">
         <div class="sinfo"><div class="stitle">${esc(p.name)}</div><div class="sdesc"><code>${esc(p.helper)}</code> · ${p.scenes.length} scenes: ${p.scenes.map((s) => esc(s.name || s.scene)).join(", ")} · ${p.members.length} ${p.members.length === 1 ? "light (group)" : "lights"}</div>
           ${p.used_by.length ? `<div class="sdesc warntxt">Still used by ${p.used_by.map((e) => `<code>${esc(e)}</code>`).join(", ")}: point ${p.used_by.length === 1 ? "it" : "them"} at the new Scene Group's select.</div>` : ""}</div>
-        <div class="copy">${p.imported ? `<span class="ok">✓ Scene Group made</span>` : `<span class="muted">Not made yet</span>`}</div>
+        <div class="copy">${p.imported ? `<span class="ok">✓ Replaced by ${esc((st.groups || []).find((g) => g.id === p.imported)?.name || p.imported)}</span>${p.imported_how === "scenes" ? `<div class="muted">it has the same scenes</div>` : ""}` : `<span class="muted">Not replaced yet</span>`}</div>
         <div class="acts">${p.imported ? `<button class="btn small" data-act="tab" data-v="groups">Open</button>`
-          : `<button class="btn small accent" data-act="m-import" data-helper="${esc(p.helper)}">Make a Scene Group</button>`}</div></div>`).join("");
-    return `<div class="hc"><div class="fold-title">Scene Groups from your cards</div>
-      <div class="fold-intro muted">Your Color Light Manager cards keep a room's scene in a helper that only the card's buttons set. A
+          : `<button class="btn small accent" data-act="m-import" data-helper="${esc(p.helper)}">Make a Scene Group</button>
+             ${(st.groups || []).length ? `<select data-mlink="${esc(p.helper)}" title="Already made one by hand? Pick it"><option value="">Replaced by…</option>${(st.groups || []).map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join("")}</select>` : ""}`}</div></div>`).join("");
+    return this._fold("m-proposals", "Scene Groups from your cards", `<div class="rowsbox">${rows}</div>`, { count: props.filter((p) => !p.imported).length,
+      intro: `Your Color Light Manager cards keep a room's scene in a helper that only the card's buttons set. A
         Scene Group follows the lights instead: a scene started anywhere counts, and a light changed by hand takes it out.
-        Making one keeps the helper as it is; once nothing uses it, you can delete it.</div>
-      <div class="rowsbox">${rows}</div></div>`;
+        A Scene Group with the same scenes counts as its replacement; one you made by hand can be picked under <b>Replaced by…</b>.
+        The helper itself is left as it is; once nothing uses it (listed above), you can delete it.` });
   }
 
   _renderRunning(st) {
@@ -550,13 +553,8 @@ class ColorLightManagerPanel extends HTMLElement {
             <button class="btn small" data-act="run" data-v="play_ha" data-scene="${esc(s.source_scene)}" ${dis || (s.learned ? "" : "disabled")} title="Send the learned values, a command per light">▶ HA</button></span>
         </div></div>`;
     }).join("");
-    return `<div class="hc">
-      <div class="fold-title">Scene Inspection</div>
-      <div class="fold-intro muted">Scenes your Color Light Manager cards use that Home Assistant can't read (a Zigbee2MQTT
-        scene is stored in the bulbs). <b>Learn</b> plays one and keeps what each light does, so Scene Groups can tell
-        when the lights are in it; the scene itself is still what's applied (one group command). <b>Compare</b> plays the
-        scene, then its learned values a command per light, and logs how far apart the lights started. <b>▶ Z2M scene</b>
-        and <b>▶ HA</b> play one way only, to watch. Every play turns the scene's lights off first.</div>
+    const todoS = scenes.filter((x) => !x.learned).length + (copies.length ? 1 : 0);
+    return this._fold("m-scenes", "Scene Inspection", `
       ${copies.length ? `<div class="pad0 warntxt">${copies.length} HA ${copies.length === 1 ? "copy" : "copies"} in ${esc(st.scenes_file)} from earlier builds. They aren't needed, and an HA scene ripples, so nothing should use them.
         <button class="btn small" data-act="remove-copies" ${dis}>Remove them</button></div>` : ""}
       <div class="bar">
@@ -564,8 +562,12 @@ class ColorLightManagerPanel extends HTMLElement {
         <button class="btn accent" data-act="run" data-v="record_all" ${dis || (scenes.length ? "" : "disabled")}>Learn all</button>
         <button class="btn" data-act="run" data-v="rounds" ${dis || (anyLearned ? "" : "disabled")} title="All scenes both ways, 3 times (2–3 minutes)">Compare all, 3 rounds</button>
       </div>
-      <div class="rowsbox">${rows || `<div class="pad muted">No scenes to inspect. Every scene your cards use is readable, or no card uses one.</div>`}</div>
-    </div>`;
+      <div class="rowsbox">${rows || `<div class="pad muted">No scenes to inspect. Every scene your cards use is readable, or no card uses one.</div>`}</div>`,
+      { count: todoS, intro: `Scenes your Color Light Manager cards use that Home Assistant can't read (a Zigbee2MQTT
+        scene is stored in the bulbs). <b>Learn</b> plays one and keeps what each light does, so Scene Groups can tell
+        when the lights are in it; the scene itself is still what's applied (one group command). <b>Compare</b> plays the
+        scene, then its learned values a command per light, and logs how far apart the lights started. <b>▶ Z2M scene</b>
+        and <b>▶ HA</b> play one way only, to watch. Every play turns the scene's lights off first.` });
   }
 
   _renderResults(st) {
@@ -580,14 +582,12 @@ class ColorLightManagerPanel extends HTMLElement {
           ${(r.details || []).map((d) => `<div class="det">${esc(d)}</div>`).join("")}</div>
         ${verdict}</div>`;
     }).join("");
-    return `<div class="hc">
-      <div class="fold-title">Results <span class="grow"></span>
+    return this._fold("m-results", "Results", `<div class="pad0 bar">
         <button class="btn small" data-act="copy" ${res.length ? "" : "disabled"}>Copy report</button>
         <button class="btn small" data-act="clear" ${res.length ? "" : "disabled"}>Clear</button></div>
       <div class="fold-intro muted">Newest first. For Learn, <b>Pass</b> = the scene looked as usual; for Compare,
         <b>Pass</b> = the HA one started as together as the Z2M scene. Times are when HA heard from each light.</div>
-      ${rows || `<div class="pad muted">Nothing yet. Start with Check.</div>`}
-    </div>`;
+      ${rows || `<div class="pad muted">Nothing yet. Start with Check.</div>`}`, { extra: `<span class="muted cnt">${res.length}</span>` });
   }
 }
 
@@ -616,6 +616,7 @@ const STYLE = `
   .msg .icon { margin-left: auto; }
   .warntxt { color: var(--warning-color, #ff9800) !important; }
   .fold { padding-top: 0; }
+  .tab.todo { outline: 2px solid var(--accent-color, #ff9800); outline-offset: -4px; border-radius: 8px; }
   .fold-head { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: none; color: inherit; font: inherit; cursor: pointer; padding: 12px 16px; text-align: left; }
   .fold-head .fold-title { margin: 0; padding: 0; }
   .fold-head .cnt { margin-left: auto; }
@@ -1206,7 +1207,8 @@ Object.assign(ColorLightManagerPanel.prototype, {
         : d ? `<span class="muted">inline · same as the design ${esc(d.name)}</span>` : `<span class="warntxt">inline · not imported yet</span>`;
       const old = c.type === "custom:color-light-manager-card" ? ` · <span class="muted">old card</span>` : "";
       return `<div class="srow scene"><div class="sinfo"><div class="stitle">${esc(c.title || "Card")}</div>
-          <div class="sdesc">${esc(c.dashboard)}${c.view ? ` / ${esc(c.view)}` : ""}${old}</div></div>
+          <div class="sdesc">${esc(c.dashboard)}${c.view ? ` / ${esc(c.view)}` : ""}${old}</div>
+          <div class="sdesc muted">${c.buttons} buttons${c.scene_group ? ` · Scene Group <code>${esc(c.scene_group)}</code>` : ""}</div></div>
         <div class="copy">${status}</div>
         <div class="acts">${c.pointer ? "" : `<button class="btn small ${d ? "accent" : ""}" data-act="dz-move" data-i="${cards.indexOf(c)}" title="Back up the dashboard, then replace this card by a pointer to its design">Move to the integration</button>`}</div></div>`;
     };
@@ -1511,13 +1513,25 @@ Object.assign(ColorLightManagerPanel.prototype, {
       return `<div class="srow scene"><div class="sinfo"><div class="stitle">${esc(c.title || "Card")} <span class="muted">· ${esc(c.dashboard)}${c.view ? ` / ${esc(c.view)}` : ""} · ${c.buttons} buttons</span></div>
         ${items.map(([k, v]) => `<div class="sdesc"><b>${k}:</b> ${v}</div>`).join("")}</div></div>`;
     }).join("");
-    return `<div class="hc"><div class="fold-title">From your cards</div>
-      <div class="fold-intro muted">Every Color Light Manager card on your dashboards, and where what it used lives now: Scene Groups (Scene Groups
-        tab), Send Methods, the Palette and Favorites (Lights tab), scenes (Scenes tab). Favorites a browser kept for the old card move here
-        the first time the new card loads in that browser (${(st.favorites || []).length} here now).</div>
+    return this._fold("m-cards", "From your cards", `
       ${methodsLeft ? `<div class="listhead pad0"><button class="btn small accent" data-act="m-methods">Copy the cards' Send Methods to the Lights tab</button>
         <span class="muted">Only lights with no Send Method set there yet.</span></div>` : ""}
-      <div class="rowsbox">${rows}</div></div>`;
+      <div class="rowsbox">${rows}</div>`, { count: this._cardsTodo(st),
+      intro: `Every Color Light Manager card on your dashboards, and where what it used lives now: Scene Groups (Scene Groups
+        tab), Send Methods and Fixture Profiles, the Palette and Favorites (Lights tab), scenes (Scenes tab), its layout (Card Designs). Favorites a
+        browser kept for the old card move here the first time the new card loads in that browser (${(st.favorites || []).length} here now).` });
+  },
+  // What's left to do on the Migration tab (its border shows while there's any).
+  _cardsTodo(st) {
+    const pal = new Set((st.palette || []).map((p) => p.entity_id));
+    return (st.cards || []).reduce((n, c) => n + (c.type !== "custom:color-light-scene-card" ? 1 : 0)
+      + ((c.methods_missing || []).length ? 1 : 0) + (c.color_entities || []).filter((e) => !pal.has(e)).length, 0);
+  },
+  _migrationTodo(st) {
+    if (!st || st.error) return 0;
+    const scenes = st.scenes || [];
+    return this._cardsTodo(st) + (st.proposals || []).filter((p) => !p.imported).length
+      + scenes.filter((x) => !x.learned).length + (scenes.some((x) => x.copy_entity_id) ? 1 : 0);
   },
 
   _lightsFilter(t) {

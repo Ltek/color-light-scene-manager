@@ -165,3 +165,23 @@ async def test_ha_scenes_listed_and_copied_into_a_draft(theater, hass_ws_client)
     assert d["name"] == "Steel Blue" and d["lights"]["light.floor"]["brightness"] == 255
     await client.send_json({"id": 3, "type": f"{DOMAIN}/scenes/from_yaml", "entity_id": DINNER})  # a Z2M scene: opaque
     assert not (await client.receive_json())["success"]
+
+
+async def test_a_hand_made_group_with_the_same_scenes_replaces_the_helper(theater, hass_ws_client):
+    from custom_components.color_light_manager.recorder import get_copies  # noqa: PLC0415
+
+    hass = theater.hass
+    await get_copies(hass).async_scan()
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": f"{DOMAIN}/state"})
+    prop = (await client.receive_json())["result"]["proposals"][0]
+    assert prop["imported"] is None
+    await hass.data[DATA_GROUPS].async_save_group({"name": "Mine", "members": ["light.theater_all"],
+                                                    "scenes": [s["scene"] for s in prop["scenes"]] + [COMFORT]})
+    await client.send_json({"id": 2, "type": f"{DOMAIN}/state"})
+    p2 = (await client.receive_json())["result"]["proposals"][0]
+    assert p2["imported"] == "mine" and p2["imported_how"] == "scenes"
+    other = await hass.data[DATA_GROUPS].async_save_group({"name": "Other", "members": ["light.lamp"], "scenes": [COMFORT]})
+    await client.send_json({"id": 3, "type": f"{DOMAIN}/migration/link_group", "helper": prop["helper"], "group": other.id})
+    p3 = (await client.receive_json())["result"]["proposals"][0]
+    assert p3["imported"] == "other" and p3["imported_how"] == "made"

@@ -1,5 +1,15 @@
 # Changelog
 
+## v2026.12.17.20
+
+- **Migration tab**: the tab has an accent border while something there is left to do, and each section (From your
+  cards, Scene Groups from your cards, Scene Inspection, Results) is collapsible, collapsed by default, with what's
+  left to do on its header.
+- **Scene Groups from your cards**: a Scene Group with all of a helper's scenes now counts as its replacement (one made
+  by hand, too), and **Replaced by…** links one by hand.
+- **Card Designs**: each card on your dashboards shows its button count and Scene Group, so cards with the same title
+  can be told apart.
+
 ## v2026.12.17.19
 
 - **Fixture Profiles** (Lights tab): how a kind of controller wants to be driven, set once for every light of that

@@ -271,7 +271,15 @@ async def _fx_preview(hass, msg):
     await async_apply_targets(hass, {e: {"state": "on", **msg["value"]} for e in msg["lights"]}, methods=methods)
 
 
+async def _m_link_group(hass, msg):
+    """Say a Scene Group (made by hand) replaces a card's helper."""
+    m = _groups(hass)
+    g = m.get(msg["group"])
+    await m.async_save_group({**g.group, "imported_from": msg["helper"]})
+
+
 BUILDER_COMMANDS = [
+    _cmd("migration/link_group", {vol.Required("helper"): str, vol.Required("group"): str}, _m_link_group),
     _cmd("fixtures/save", {vol.Required("profile"): dict}, _fx_save),
     _cmd("fixtures/delete", {vol.Required("profile"): str}, _fx_delete),
     _cmd("fixtures/order", {vol.Required("ids"): [str]}, _fx_order),
@@ -345,6 +353,17 @@ def cards_state(hass: HomeAssistant) -> list[dict[str, Any]]:
     return out
 
 
+def _replaced_by(hass: HomeAssistant, prop: dict[str, Any]) -> dict[str, Any]:
+    """The Scene Group that replaces a card's helper: made from it (or linked by hand), or one with all its scenes."""
+    groups = list(_groups(hass).groups.values())
+    g = next((g for g in groups if g.group.get("imported_from") == prop["helper"]), None)
+    if g:
+        return {"imported": g.id, "imported_how": "made"}
+    want = {s["scene"] for s in prop["scenes"]}
+    g = next((g for g in groups if want and want <= {s["scene"] for s in g.group["scenes"]}), None)
+    return {"imported": g.id, "imported_how": "scenes"} if g else {"imported": None}
+
+
 def state(hass: HomeAssistant) -> dict[str, Any]:
     jobs = _jobs(hass)
     copies = jobs.copies
@@ -366,11 +385,7 @@ def state(hass: HomeAssistant) -> dict[str, Any]:
         "z2m": z2m_state(hass),
         **builder_state(hass),
         "recorded": {src: r.get("config_id") for src, r in copies.recordings.items()},
-        "proposals": [
-            {**p, "imported": next((g.id for g in _groups(hass).groups.values()
-                                    if g.group.get("imported_from") == p["helper"]), None)}
-            for p in copies.proposals
-        ],
+        "proposals": [{**p, **_replaced_by(hass, p)} for p in copies.proposals],
         "scenes_file": copies.options.get("scenes_file") or "scenes.yaml",
         "cards": cards_state(hass),
         "designs": hass.data.get(DATA_ADMIN, {}).get("designs").summary() if hass.data.get(DATA_ADMIN, {}).get("designs") else [],

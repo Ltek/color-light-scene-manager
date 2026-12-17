@@ -193,7 +193,8 @@ class Designs:
                     "type": card.get("type"), "print": card_print(card),
                     "pointer": pointer, "pointer_ok": bool(pointer and pointer in self.designs),
                     "design": pointer or (by_shape.get(_shape(cfg)) if cfg else None),
-                    "buttons": len((cfg or {}).get("presets") or []),
+                    "buttons": len(((cfg if cfg is not None else (self.designs.get(pointer) or {}).get("config")) or {}).get("presets") or []),
+                    "scene_group": (cfg if cfg is not None else (self.designs.get(pointer) or {}).get("config") or {}).get("scene_group"),
                 })
         return out
 

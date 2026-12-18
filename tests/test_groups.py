@@ -249,3 +249,51 @@ async def test_import_export(theater, group, ws):
     # A bad one in the batch: nothing is saved
     msg = await ws("groups/import", groups=[{"name": "Fine"}, {"name": ""}])
     assert not msg["success"] and "fine" not in hass.data[DATA_GROUPS].groups
+
+
+# ---------------------------------------------------------------- drift: still in the scene, off its value
+def test_matcher_drift_and_light_tolerance():
+    want = {"state": "on", "brightness": 153, "color_mode": "color_temp", "color_temp_kelvin": 2700}  # 60 %
+    r = check_light("l", want, "on", {"brightness": 158, "color_mode": "color_temp", "color_temp_kelvin": 2780}, T)
+    assert r.ok
+    by = {d.kind: d for d in r.drift}
+    assert abs(by["brightness"].diff - 5 / 2.55) < 0.01 and by["brightness"].tol == 3
+    assert by["kelvin"].diff == 80 and by["kelvin"].tol == 150
+    # A failing check has no drift; strict has a much smaller tolerance
+    assert not check_light("l", want, "on", {"brightness": 200, "color_mode": "color_temp", "color_temp_kelvin": 2700}, T).ok
+    # A fixture's own tolerance over the group's
+    t2 = T.for_light({"tol_brightness": 10, "tol_kelvin": 40})
+    assert (t2.brightness_pct, t2.kelvin, t2.xy) == (10, 40, T.xy)
+    assert not check_light("l", want, "on", {"brightness": 153, "color_mode": "color_temp", "color_temp_kelvin": 2780}, t2).ok
+    assert check_light("l", want, "on", {"brightness": 170, "color_mode": "color_temp", "color_temp_kelvin": 2700}, t2).ok
+    assert T.for_light({"white": "xy"}) is T
+
+
+async def test_drift_line_and_log(theater, group, ws):
+    hass = theater.hass
+    await hass.services.async_call("select", "select_option", {"entity_id": SELECT, "option": "Dinner"}, blocking=True)
+    await settle(hass, 0.5)
+    assert hass.states.get(SELECT).state == "Dinner"
+    assert group.drift_report() == []  # the lights are where the scene put them (or within a step)
+    msg = await ws("activity/targets", targets={"log": {"drift": True}})
+    assert msg["success"]
+    cur = hass.states.get("light.riser").attributes["brightness"]
+    await hass.services.async_call("light", "turn_on", {"entity_id": "light.riser", "brightness": cur + 5}, blocking=True)
+    await settle(hass, 0.2)
+    st = hass.states.get(SELECT)
+    assert st.state == "Dinner", st.attributes
+    rep = group.drift_report()
+    r = next(x for x in rep if x["light"] == "light.riser" and x["kind"] == "brightness")
+    assert r["diff"] > 0 and r["text"].startswith("+") and 0 < r["use"] < 1
+    # The state the page reads carries it, and the log noted it once
+    assert any(x["light"] == "light.riser" for x in group.info()["drift"])
+    logged = [e for e in (await ws("activity/get"))["result"]["activity"] if e["cat"] == "drift"]
+    assert logged and "riser" in logged[0]["what"].lower() and "tolerance" in logged[0]["detail"]
+    n = len(logged)
+    await settle(hass, 0.3)
+    again = [e for e in (await ws("activity/get"))["result"]["activity"] if e["cat"] == "drift"]
+    assert sum(e.get("count", 1) for e in again) == sum(e.get("count", 1) for e in logged) and len(again) == n
+    # Past the tolerance it leaves the scene: no drift
+    await hass.services.async_call("light", "turn_on", {"entity_id": "light.riser", "brightness": 250}, blocking=True)
+    await settle(hass, 0.2)
+    assert hass.states.get(SELECT).state == "None" and group.drift_report() == []

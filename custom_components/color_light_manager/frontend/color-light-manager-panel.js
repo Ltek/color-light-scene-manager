@@ -3,7 +3,7 @@
 // them into scenes.yaml, compare each with its copy, and keep the results. Scene Groups: a set of lights and the
 // scenes that replace each other on them; the page edits them and shows which scene each is in, and why. Plain JS,
 // no build step.
-// Version: v2026.12.17.25
+// Version: v2026.12.18.26
 
 const DOMAIN = "color_light_manager";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -18,6 +18,26 @@ const clone = (v) => JSON.parse(JSON.stringify(v ?? null));
 /** An action icon (design guide §2): neutral idle, brighter on hover, red on hover for delete. */
 const ICON_BTN = (act, icon, title, group = "", cls = "", extra = "") =>
   `<button class="iconbtn ${cls}" data-act="${act}" ${group ? `data-group="${esc(group)}"` : ""} title="${esc(title)}" aria-label="${esc(title)}" ${extra}><ha-icon icon="${icon}"></ha-icon></button>`;
+/** A fact as a chip: [text, icon, kind] with kind "" | good | warn | link | mono; a title shows on hover. */
+const TCHIP = (text, icon = "", kind = "", title = "") =>
+  `<span class="tchip ${kind}" ${title ? `title="${esc(title)}"` : ""}>${icon ? `<ha-icon icon="${icon}"></ha-icon>` : ""}${text}</span>`;
+const DRIFT_KIND = { brightness: "brightness", kelvin: "white", colour: "colour" };
+const DRIFT_UNIT = { brightness: "%", kelvin: " K", colour: "" };
+/** "Drift: Kitchen Cans +2%, Kitchen Island -3% +80 K +1 more": the lights of a group in its scene, off the scene's own
+ *  values but inside their tolerance; the one using most of its tolerance first, three at most. */
+const driftLine = (list) => {
+  if (!list?.length) return "";
+  const by = new Map();
+  for (const d of list) { if (!by.has(d.light)) by.set(d.light, []); by.get(d.light).push(d); }
+  const lights = [...by.values()];
+  const one = (ds) => {
+    const tip = ds.map((d) => d.now != null
+      ? `${d.name}: ${DRIFT_KIND[d.kind]} ${Math.round(d.now)}${DRIFT_UNIT[d.kind]} now, scene ${Math.round(d.want)}${DRIFT_UNIT[d.kind]}, tolerance ${d.tol}${DRIFT_UNIT[d.kind]}`
+      : `${d.name}: colour ${d.text} off the scene's (xy distance), tolerance ${d.tol}`).join("\n");
+    return `<span class="dl" title="${esc(tip)}">${esc(ds[0].name)} <b>${ds.map((d) => esc(d.kind === "colour" ? `colour ${d.text}` : d.text)).join(" ")}</b></span>`;
+  };
+  return `<div class="drift" title="Still in the scene: these lights sit off its values, inside their tolerance">Drift: ${lights.slice(0, 3).map(one).join(", ")}${lights.length > 3 ? ` +${lights.length - 3} more` : ""}</div>`;
+};
 const GROUP_KEYS = ["id", "name", "area_id", "members", "scenes", "off_scene", "off_shared", "policy", "tolerances", "grace", "transition", "priority"];
 const EXPORT_TYPE = "color_light_manager.scene_groups";
 const groupConfig = (g) => Object.fromEntries(GROUP_KEYS.filter((k) => g[k] !== undefined && g[k] !== null).map((k) => [k, clone(g[k])]));
@@ -436,20 +456,22 @@ class ColorLightManagerPanel extends HTMLElement {
         return `<div class="whyrow"><b>${esc(g.scene_names[s.scene] || s.scene)}</b> ${mark}${r.readable ? ` <span class="muted">(${r.targets} lights compared)</span>` : ""}
           ${reasons.length && r.readable !== false ? reasons.map((x) => `<div class="det">${esc(x)}</div>`).join("") : ""}</div>`;
       }).join("")}</div>` : "";
-      const chip = g.status === "scene" || g.status === "applying" ? esc(g.option) : g.status === "off" ? "Off" : "None";
+      // No status chip: the filled scene button (or Off) is the status. Facts as chips; drift while in a scene.
+      const meta = [g.entity_id ? TCHIP(esc(g.entity_id), "", "mono", "The Scene Group's select entity") : "",
+        TCHIP(`${g.lights_on} of ${g.lights.length} on`, "mdi:lightbulb-outline"),
+        g.source ? TCHIP(`by ${esc(g.source)}`, "mdi:account-clock-outline", "", "What set its scene last") : "",
+        this._offParts(g)].filter(Boolean).join("");
       return `<div class="hc group">
         <div class="ghead"><ha-icon class="lead-icon" icon="mdi:lightbulb-group-outline"></ha-icon>
           <div class="gtext"><div class="gname">${esc(g.name)}</div>
-          <div class="muted">${g.entity_id ? `<code>${esc(g.entity_id)}</code> · ` : ""}${g.lights_on} of ${g.lights.length} lights on${g.source ? ` · by ${esc(g.source)}` : ""}</div>
-          ${this._offParts(g)}</div>
-          <span class="chip ${esc(g.status)}" title="${esc(STATUS[g.status] || g.status)}">${chip}</span>
+          <div class="meta">${meta}</div>
+          ${g.status === "scene" ? driftLine(g.drift) : ""}</div>
           <span class="acticons">
             ${ICON_BTN("g-why", "mdi:help-circle-outline", open ? "Hide why" : "Why: which lights match each scene", g.id, open ? "on" : "")}
             ${ICON_BTN("g-export", "mdi:export-variant", "Export this group", g.id)}
             ${ICON_BTN("g-edit", "mdi:pencil", "Edit", g.id)}
             ${ICON_BTN("g-delete", "mdi:trash-can-outline", "Delete", g.id, "danger", `data-name="${esc(g.name)}"`)}
           </span></div>
-        ${g.status === "none" && g.diverged_from ? `<div class="pad0 warntxt">Left ${esc(g.scene_names[g.diverged_from] || g.diverged_from)}: ${esc((g.results[g.diverged_from]?.reasons || [])[0] || "a light changed")}</div>` : ""}
         <div class="bar">${scenes}<button class="schip off ${g.status === "off" ? "on" : ""}" data-act="g-off" data-group="${esc(g.id)}" title="Turn the group's lights off"><ha-icon icon="mdi:lightbulb-off-outline"></ha-icon>Off</button></div>
         ${why}</div>`;
     }).join("");
@@ -469,7 +491,8 @@ class ColorLightManagerPanel extends HTMLElement {
     const p = g.off_parts || { z2m: [], lights: g.lights };
     if (!p.z2m.length) return "";
     const n = p.lights.length;
-    return `<div class="muted offparts" title="One Zigbee2MQTT group command turns all of a group's lights off at the same moment">Off: ${p.z2m.map((x) => `<b>${esc(x)}</b>`).join(", ")} in one command${n ? `, ${n} more one by one` : ""}</div>`;
+    return TCHIP(`Off: ${p.z2m.map(esc).join(", ")} · one command`, "mdi:zigbee", "good", "One Zigbee2MQTT group command turns these lights off at the same moment")
+      + (n ? TCHIP(`+${n} one by one`, "mdi:lightbulb-off-outline", "", "Lights outside those groups, turned off one by one") : "");
   }
 
   _renderEditor(st) {
@@ -697,19 +720,21 @@ const STYLE = `
   :host { --ltek-c-icon: #aaa; --ltek-c-icon-hover: #fff; --ltek-c-error: var(--error-color, #f44336); --ltek-c-success: var(--success-color, #4caf50);
     --ltek-c-accent: var(--primary-color, #2196F3); --ltek-c-accent-fade: rgba(var(--rgb-primary-color,33,150,243),0.12);
     --ltek-c-accent-fade-soft: rgba(var(--rgb-primary-color,33,150,243),0.08); --ltek-c-error-fade: rgba(244,67,54,0.15);
-    --ltek-icon-sm: 16px; --ltek-icon-lg: 20px; --ltek-r-ctrl: 6px; --ltek-c-on-accent: #fff;
+    --ltek-icon-sm: 16px; --ltek-icon-lg: 20px; --ltek-icon-act: 24px; --ltek-hit: 40px; --ltek-r-ctrl: 6px; --ltek-c-on-accent: #fff;
     --clm-c-theme-accent: var(--accent-color, var(--ltek-c-accent)); }
   ha-icon { --mdc-icon-size: var(--ltek-icon-sm); display: inline-flex; }
-  .iconbtn { display: inline-flex; align-items: center; justify-content: center; padding: 4px; border: none; border-radius: var(--ltek-r-ctrl);
-    background: transparent; color: var(--ltek-c-icon); cursor: pointer; --mdc-icon-size: var(--ltek-icon-lg); }
+  .iconbtn { display: inline-flex; align-items: center; justify-content: center; width: var(--ltek-hit); height: var(--ltek-hit); padding: 0;
+    border: none; border-radius: 50%; flex: none; background: transparent; color: var(--ltek-c-icon); cursor: pointer; --mdc-icon-size: var(--ltek-icon-act); }
+  .iconbtn ha-icon { --mdc-icon-size: var(--ltek-icon-act); }
   .iconbtn:hover { color: var(--ltek-c-icon-hover); background: var(--ltek-c-accent-fade-soft); }
   .iconbtn.on { color: var(--ltek-c-accent); background: var(--ltek-c-accent-fade); }
   .iconbtn.danger:hover { color: var(--ltek-c-error); background: var(--ltek-c-error-fade); }
   .iconbtn[disabled] { opacity: .35; pointer-events: none; }
-  .acticons { display: inline-flex; gap: 2px; align-items: center; }
+  .acticons { display: inline-flex; gap: 8px; align-items: center; flex: none; }
+  .ghead > .acticons { margin-top: -6px; }
   .lead-icon { --mdc-icon-size: var(--ltek-icon-lg); color: var(--clm-c-theme-accent); margin-top: 4px; }
   .gtext { flex: 1; min-width: 0; }
-  @media (max-width: 560px) { .ghead { flex-wrap: wrap; } .gtext { flex-basis: calc(100% - 40px); } .ghead .chip { margin-left: 30px; } .acticons { margin-left: auto; } }
+  @media (max-width: 560px) { .ghead { flex-wrap: wrap; } .gtext { flex-basis: calc(100% - 40px); } .acticons { margin-left: auto; } }
   .listhead { display: flex; align-items: center; gap: 4px; margin: 0 0 16px; }
   .addbtn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px dashed var(--ltek-c-accent); border-radius: var(--ltek-r-ctrl);
     background: none; color: var(--ltek-c-accent); font: inherit; font-size: 14px; cursor: pointer; }
@@ -842,10 +867,26 @@ const STYLE = `
   .tchip.src-z2m { border-color: var(--ltek-c-success); color: var(--ltek-c-success); }
   .tchip.src-copy, .tchip.src-other { color: var(--secondary-text-color); }
   .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; align-items: center; }
+  /* A row's facts as chips (one fact each), so they read apart: neutral, green (good / one command), amber (to do),
+     accent (a link to something else), mono (an id) */
+  .meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
+  .meta .tchip { color: var(--secondary-text-color); }
+  .meta .tchip ha-icon { --mdc-icon-size: 14px; }
+  .tchip.mono { font-family: var(--code-font-family, monospace); font-size: 11.5px; }
+  .meta .tchip.good, .tchip.good { border-color: var(--ltek-c-success); color: var(--ltek-c-success); }
+  .meta .tchip.warn, .tchip.warn { border-color: var(--ltek-c-warning); color: var(--ltek-c-warning); }
+  .meta .tchip.link, .tchip.link { border-color: var(--ltek-c-accent); color: var(--ltek-c-accent); }
+  button.tchip { font: inherit; font-size: var(--ltek-fs-body); background: none; cursor: pointer; }
+  button.tchip:hover { background: var(--ltek-c-accent-fade-soft); }
+  .drift { margin-top: 8px; font-size: var(--ltek-fs-label); color: var(--secondary-text-color); }
+  .drift .dl { color: var(--primary-text-color); }
+  .drift b { font-weight: 600; }
+  .uses { margin: 0 16px 8px; border: 1px solid var(--clm-line); border-radius: var(--ltek-r-ctrl); }
+  .uses > .srow:first-child { border-top: 0; }
   /* List rows (§2 Section rows): a 20px accent leading icon (or the light's swatch), the name, a one-line description,
      the action icons at the right end; a light's controls on a line below */
   .rowsbox > .lrow2, .rowsbox > .lrow3, .rowsbox > .arow { border-top: 1px solid var(--clm-line); border-bottom: 0; }
-  .lrow2, .lrow3 { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 6px 14px; align-items: center; padding: 10px 16px; }
+  .lrow2, .lrow3 { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 6px 14px; align-items: center; padding: 12px 16px; }
   .lrow2 > input:not([type=color]) { min-width: 0; }
   .lrow3 .lctl { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; }
   .lrow2 .lead-icon, .lrow3 .lead-icon { margin-top: 0; justify-self: center; }
@@ -966,13 +1007,14 @@ Object.assign(ColorLightManagerPanel.prototype, {
     const chipRow = Object.entries(SRC).filter(([k]) => count(k)).map(([k, [l, ic]]) => `<button class="fchip ${chips.has(k) ? "on" : ""}" data-act="sx-chip" data-v="${k}"><ha-icon icon="${ic}"></ha-icon>${l} <span class="n">${count(k)}</span></button>`).join("");
     const rows = shown.map((x) => {
       const [l, icon] = SRC[x.source];
-      const detail = [x.entity_id ? `<code>${esc(x.entity_id)}</code>` : `<span class="muted">no entity in Home Assistant</span>`,
-        x.source === "z2m" ? `group ${esc(x.group)} · scene ${x.scene_id}` : "", `${x.lights} light${x.lights === 1 ? "" : "s"}`,
-        x.others ? `${x.others} other entit${x.others === 1 ? "y" : "ies"}` : "",
-        x.source === "z2m" ? (x.learned ? `<span class="ok">✓ learned</span>` : `<span class="warntxt">not learned</span>`) : "",
-        x.part_of ? `part of the Scene Builder scene ${esc(x.part_of)}` : ""].filter(Boolean).join(" · ");
+      const meta = [x.entity_id ? TCHIP(esc(x.entity_id), "", "mono") : TCHIP("no entity in Home Assistant", "mdi:link-variant-off"),
+        x.source === "z2m" ? TCHIP(`group ${esc(x.group)} · scene ${x.scene_id}`, "mdi:zigbee") : "",
+        TCHIP(`${x.lights} light${x.lights === 1 ? "" : "s"}`, "mdi:lightbulb-outline"),
+        x.others ? TCHIP(`${x.others} other entit${x.others === 1 ? "y" : "ies"}`, "mdi:puzzle-outline") : "",
+        x.source === "z2m" ? (x.learned ? TCHIP("learned", "mdi:check", "good") : TCHIP("not learned", "mdi:school-outline", "warn", "Learn it on the Learn tab, so its Scene Group can match it")) : "",
+        x.part_of ? TCHIP(`part of ${esc(x.part_of)}`, "mdi:palette", "link", "Part of a Scene Builder scene") : ""].filter(Boolean).join("");
       return `<div class="lrow3"><ha-icon class="lead-icon" icon="${esc(x.icon || icon)}"></ha-icon>
-        <div class="linfo"><div class="lname">${esc(x.name)} <span class="tchip src-${x.source}">${l}</span></div><div class="sdesc">${detail}</div></div>
+        <div class="linfo"><div class="lname">${esc(x.name)} <span class="tchip src-${x.source}">${l}</span></div><div class="meta">${meta}</div></div>
         <div class="acticons">${ICON_BTN("sx-play", "mdi:play", "Start it", "", "", `data-k="${esc(x.key)}"`)}
           ${x.editable ? ICON_BTN("sx-edit", "mdi:pencil", x.source === "z2m" ? "Edit (stored again in Zigbee2MQTT)" : x.source === "yaml" ? "Edit (written back to scenes.yaml)" : "Edit", "", "", `data-k="${esc(x.key)}"`) : ""}
           ${x.editable && x.source !== "builder" ? ICON_BTN("sx-copy", "mdi:content-copy", "Copy into a new Scene Builder scene", "", "", `data-k="${esc(x.key)}"`) : ""}
@@ -1176,6 +1218,8 @@ Object.assign(ColorLightManagerPanel.prototype, {
     if (p.no_transition) out.push("no transition");
     if (p.kelvin_offset) out.push(`${p.kelvin_offset > 0 ? "+" : ""}${p.kelvin_offset} K`);
     const g = ["r", "g", "b"].filter((c) => p[`gain_${c}`] != null && p[`gain_${c}`] !== 1);
+    const tl = [p.tol_brightness != null ? `${p.tol_brightness} %` : "", p.tol_xy != null ? `${p.tol_xy} xy` : "", p.tol_kelvin != null ? `${p.tol_kelvin} K` : ""].filter(Boolean);
+    if (tl.length) out.push(`tolerance ${tl.join(", ")}`);
     if (g.length) out.push(`tuned ${g.map((c) => `${c.toUpperCase()}×${p[`gain_${c}`]}`).join(" ")}`);
     return out.join(" · ") || "defaults";
   },
@@ -1221,6 +1265,10 @@ Object.assign(ColorLightManagerPanel.prototype, {
         <label class="chk"><input type="checkbox" data-xp="no_transition" ${p.no_transition ? "checked" : ""}> No transition (for controllers that ignore it or flash with it)</label>
         <label>White range ${num("kelvin_min", 50, 1000, 10000, "min K")} – ${num("kelvin_max", 50, 1000, 10000, "max K")} <span class="muted">whites outside are clamped</span></label>
         <label>Lowest level ${num("brightness_floor", 1, 1, 254, "1–254")} <span class="muted">the level it first visibly lights at: 1 % is sent as this</span></label>
+        <div class="gsub">Scene matching <span class="muted">(how far these lights may sit from a scene and still be in it; empty = the Scene Group's)</span></div>
+        <label>Brightness ${num("tol_brightness", 0.5, 0.5, 25, "group's")} %</label>
+        <label>Colour ${num("tol_xy", 0.001, 0.002, 0.2, "group's")} xy</label>
+        <label>White ${num("tol_kelvin", 10, 10, 1000, "group's")} K</label>
         <div class="gsub">Colour tuning</div>
         <label>White shift ${num("kelvin_offset", 50, -3000, 3000, "0")} K</label>
         <div class="gains">${gain("r")}${gain("g")}${gain("b")}</div>
@@ -1352,48 +1400,53 @@ Object.assign(ColorLightManagerPanel.prototype, {
     if (!this._ddraft) this._render();
   },
   _renderDesigns(st) {
-    const ds = st.designs || [], cards = this._dcards || [];
-    const uses = (id) => cards.filter((c) => c.pointer === id);
+    const ds = st.designs || [], cards = this._dcards || [], scanned = !!this._dcards;
+    const open = this._dopen ||= new Set();
+    const crow = (c) => {
+      const d = c.design && ds.find((x) => x.id === c.design);
+      const status = c.pointer ? (c.pointer_ok ? TCHIP("points at it", "mdi:link-variant", "good") : TCHIP(`points at ${esc(c.pointer)}, which isn't there`, "mdi:link-variant-off", "warn"))
+        : d ? TCHIP("inline: same as this design", "mdi:content-duplicate", "warn", "Its whole config is still on the dashboard. Move it to point at the design") : TCHIP("inline: not imported yet", "mdi:import", "warn");
+      const meta = [TCHIP(`${esc(c.dashboard)}${c.view ? ` / ${esc(c.view)}` : ""}`, "mdi:view-dashboard-outline"), TCHIP(`${c.buttons} buttons`, "mdi:gesture-tap-button"),
+        c.scene_group ? TCHIP(esc(c.scene_group), "mdi:lightbulb-group-outline", "mono") : "", c.type === "custom:color-light-manager-card" ? TCHIP("old card", "mdi:history") : "", status].filter(Boolean).join("");
+      return `<div class="srow scene"><div class="sinfo"><div class="stitle">${esc(c.title || "Card")}</div><div class="meta">${meta}</div></div><div></div>
+        <div class="acts">${c.pointer ? "" : `<button class="btn small ${d ? "accent" : ""}" data-act="dz-move" data-i="${cards.indexOf(c)}" title="Back up the dashboard, then replace this card by a pointer to its design">Move to the integration</button>`}</div></div>`;
+    };
     const list = ds.map((d) => {
-      const u = uses(d.id), inl = cards.filter((c) => !c.pointer && c.design === d.id);
+      const used = cards.filter((c) => c.pointer === d.id || (!c.pointer && c.design === d.id));
+      const ptr = used.filter((c) => c.pointer).length, inl = used.length - ptr, isOpen = open.has(d.id) && used.length;
+      const uses = !scanned ? TCHIP("checking dashboards…", "mdi:timer-sand")
+        : used.length ? `<button class="tchip link" data-act="dz-uses" data-group="${esc(d.id)}" title="${isOpen ? "Hide" : "Show"} the cards"><ha-icon icon="mdi:${isOpen ? "chevron-up" : "chevron-down"}"></ha-icon>On ${used.length} card${used.length === 1 ? "" : "s"}</button>`
+        : TCHIP("not on a dashboard yet", "mdi:view-dashboard-outline");
+      const meta = [TCHIP(`design: ${esc(d.id)}`, "", "mono"), TCHIP(`${d.sections} sections`, "mdi:view-split-horizontal"), TCHIP(`${d.buttons} buttons`, "mdi:gesture-tap-button"),
+        d.scene_group ? TCHIP(esc(d.scene_group), "mdi:lightbulb-group-outline", "mono", "Its Scene Group") : "", uses,
+        inl ? TCHIP(`${inl} still inline`, "mdi:content-duplicate", "warn", "Cards with this design's config on the dashboard: Move them to point at it") : ""].filter(Boolean).join("");
       return `<div class="hc group"><div class="ghead"><ha-icon class="lead-icon" icon="mdi:view-dashboard-edit-outline"></ha-icon>
-        <div class="gtext"><div class="gname">${esc(d.name)}</div>
-          <div class="muted"><code>design: ${esc(d.id)}</code> · ${d.sections} sections · ${d.buttons} buttons${d.scene_group ? ` · Scene Group <code>${esc(d.scene_group)}</code>` : ""}</div>
-          <div class="muted">${u.length ? `On ${u.map((c) => `${esc(c.dashboard)}${c.view ? ` / ${esc(c.view)}` : ""}`).join(", ")}` : "Not on a dashboard yet"}${inl.length ? ` · ${inl.length} card${inl.length === 1 ? "" : "s"} still inline with this design` : ""}</div></div>
+        <div class="gtext"><div class="gname">${esc(d.name)}</div><div class="meta">${meta}</div></div>
         <span class="acticons">
           ${ICON_BTN("dz-edit", "mdi:pencil", "Edit in the designer", d.id)}
           ${ICON_BTN("dz-dup", "mdi:content-copy", "Duplicate", d.id)}
           ${ICON_BTN("dz-rename", "mdi:rename-box", "Rename", d.id, "", `data-name="${esc(d.name)}"`)}
           ${ICON_BTN("dz-yaml", "mdi:code-braces", "The card YAML to point at it", d.id)}
           ${ICON_BTN("dz-export", "mdi:export-variant", "Export", d.id)}
-          ${ICON_BTN("dz-delete", "mdi:trash-can-outline", "Delete", d.id, "danger", `data-name="${esc(d.name)}" data-used="${u.length}"`)}
-        </span></div></div>`;
+          ${ICON_BTN("dz-delete", "mdi:trash-can-outline", "Delete", d.id, "danger", `data-name="${esc(d.name)}" data-used="${ptr}"`)}
+        </span></div>
+        ${isOpen ? `<div class="uses">${used.map(crow).join("")}</div>` : ""}</div>`;
     }).join("");
-    const inline = cards.filter((c) => !c.pointer);
-    const crow = (c) => {
-      const d = c.design && ds.find((x) => x.id === c.design);
-      const status = c.pointer ? (c.pointer_ok ? `<span class="ok">✓ points at ${esc((ds.find((x) => x.id === c.pointer) || {}).name || c.pointer)}</span>` : `<span class="warntxt">points at <code>${esc(c.pointer)}</code>, which isn't there</span>`)
-        : d ? `<span class="muted">inline · same as the design ${esc(d.name)}</span>` : `<span class="warntxt">inline · not imported yet</span>`;
-      const old = c.type === "custom:color-light-manager-card" ? ` · <span class="muted">old card</span>` : "";
-      return `<div class="srow scene"><div class="sinfo"><div class="stitle">${esc(c.title || "Card")}</div>
-          <div class="sdesc">${esc(c.dashboard)}${c.view ? ` / ${esc(c.view)}` : ""}${old}</div>
-          <div class="sdesc muted">${c.buttons} buttons${c.scene_group ? ` · Scene Group <code>${esc(c.scene_group)}</code>` : ""}</div></div>
-        <div class="copy">${status}</div>
-        <div class="acts">${c.pointer ? "" : `<button class="btn small ${d ? "accent" : ""}" data-act="dz-move" data-i="${cards.indexOf(c)}" title="Back up the dashboard, then replace this card by a pointer to its design">Move to the integration</button>`}</div></div>`;
-    };
+    // Unassigned: cards no design has yet (still inline, not imported), and cards pointing at a design that's gone
+    const unassigned = cards.filter((c) => (!c.pointer && !c.design) || (c.pointer && !c.pointer_ok));
+    const todo = unassigned.some((c) => !c.pointer);
     return `<div class="intro muted">A card design is a whole Color Light &amp; Scene Card: its sections, buttons, looks and Scene Group. A card
       on a dashboard points at one and keeps only its own size, text and icon size, start collapsed, title and icon, so one design can be on
       several dashboards and a change shows on all of them.</div>
       <div class="listhead"><button class="addbtn" data-act="dz-new"><ha-icon icon="mdi:plus"></ha-icon>Card design</button><span class="grow"></span>
         ${ICON_BTN("dz-import-json", "mdi:import", "Import designs (JSON)")}${ICON_BTN("dz-export-all", "mdi:export-variant", "Export every design", "", "", ds.length ? "" : "disabled")}</div>
-      ${list || `<div class="hc"><div class="pad muted">No card designs yet. Import your cards below.</div></div>`}
-      <div class="hc"><div class="fold-title">Cards on your dashboards</div>
-        <div class="fold-intro muted">Every Color Light Manager card (old or new). <b>Import</b> makes a design of every card that keeps its whole
-          config on the dashboard; cards that differ only in title, icon, size or starting collapsed share one design. <b>Move to the integration</b>
-          then backs up that dashboard (in <code>color_light_manager_backups/</code> beside your configuration) and replaces the card by its pointer,
-          keeping what it differed in as its own settings. Nothing changes on a dashboard until you move a card.</div>
-        ${inline.some((c) => !c.design) ? `<div class="listhead pad0"><button class="btn small accent" data-act="dz-import">Import all cards</button></div>` : ""}
-        <div class="rowsbox">${this._dcards ? (cards.map(crow).join("") || `<div class="pad muted">No Color Light Manager cards found.</div>`) : `<div class="pad muted">Looking at the dashboards…</div>`}</div></div>
+      ${list || `<div class="hc"><div class="pad muted">No card designs yet.${todo ? " Import your cards from Unassigned cards below." : ""}</div></div>`}
+      ${unassigned.length ? `<div class="hc"><div class="fold-title">Unassigned cards <span class="sub-n">· ${unassigned.length}</span><span class="grow"></span>
+          ${todo ? `<button class="btn small accent" data-act="dz-import" title="Make a design of every card that keeps its whole config on the dashboard; cards that differ only in title, icon, size or starting collapsed share one">Import all cards</button>` : ""}</div>
+        <div class="fold-intro muted">Cards on your dashboards that no design has yet, or whose design is gone. <b>Import</b> makes their designs; then
+          <b>Move to the integration</b> (on the design) backs up the dashboard (in <code>color_light_manager_backups/</code>) and replaces the card by its
+          pointer. Nothing changes on a dashboard until you move a card.</div>
+        <div class="rowsbox">${unassigned.map(crow).join("")}</div></div>` : ""}
       ${this._fold("d-libs", "Style libraries", customElements.get(`${CARD_TAG}-editor`) ? `<div class="pad0" id="dz-libs"></div>` : (this._needEditor(), `<div class="pad muted">Loading the style editor…</div>`),
         { intro: `Frame Styles, Header Rules and Button Styles, shared by every card design (and by Easy Entity Styler). A design picks them in
           its Card Appearance and section settings.` })}`;
@@ -1470,6 +1523,7 @@ Object.assign(ColorLightManagerPanel.prototype, {
   },
   async _designClick(act, b) {
     const id = b.dataset.group, ds = this._state.designs || [];
+    if (act === "dz-uses") { this._dopen ||= new Set(); this._dopen.has(id) ? this._dopen.delete(id) : this._dopen.add(id); this._render(); return; }
     const call = async (type, data, ok) => {
       try { const r = await this._hass.callWS({ type: `${DOMAIN}/${type}`, ...data }); this._state = r; if (r.design_cards) this._dcards = r.design_cards; this._msg = ok ? { text: typeof ok === "function" ? ok(r) : ok } : null; return r; }
       catch (err) { this._msg = { err: true, text: err?.message || String(err) }; return null; }
@@ -1539,7 +1593,7 @@ Object.assign(ColorLightManagerPanel.prototype, {
     if (this._tab === "activity" && !this._root?.activeElement?.matches?.("input, select")) this._render();
   },
   _renderActivity(st) {
-    const CAT = { error: ["Errors", "mdi:alert-circle-outline"], action: ["Actions", "mdi:gesture-tap"], info: ["Info", "mdi:information-outline"], trace: ["Trace", "mdi:magnify-scan"] };
+    const CAT = { error: ["Errors", "mdi:alert-circle-outline"], action: ["Actions", "mdi:gesture-tap"], info: ["Info", "mdi:information-outline"], drift: ["Drift", "mdi:approximately-equal"], trace: ["Trace", "mdi:magnify-scan"] };
     const all = this._act || [], t = this._actT || { log: {}, ha: {} };
     const chips = this._achips ||= new Set();
     const q = (this._aq || "").toLowerCase().split(/\s+/).filter(Boolean);
@@ -1552,9 +1606,10 @@ Object.assign(ColorLightManagerPanel.prototype, {
         <label class="check"><input type="checkbox" data-atg="log:${c}" ${t.log?.[c] ? "checked" : ""}> This log</label>
         <label class="check"><input type="checkbox" data-atg="ha:${c}" ${t.ha?.[c] ? "checked" : ""}> Home Assistant's log</label></div>`).join("");
     return `<div class="intro">What Color Light & Scene Manager did (Actions), what it saw (Info: a Scene Group's scene changing, and why), what failed
-        (Errors), and, when you turn it on, the detail to follow a problem (Trace: every check with its reasons, each command sent). The newest first; the
+        (Errors), and, when you turn it on, the detail to follow a problem (Trace: every check with its reasons, each command sent). Drift, when on, notes a light that's still in its
+        scene but off its values (by how much, what share of its tolerance, its model and Fixture Profile), to find the lights that drift. The newest first; the
         last 500 are kept.</div>
-      ${this._fold("act-where", "What's logged, where", `<div class="tgrid">${grid}</div>`, { intro: `Each kind can go to this log, to Home Assistant's log, or both. Trace is a lot: turn it on while you look into something.` })}
+      ${this._fold("act-where", "What's logged, where", `<div class="tgrid">${grid}</div>`, { intro: `Each kind can go to this log, to Home Assistant's log, or both. Trace is a lot: turn it on while you look into something. Drift is noted when a light's drift first shows and when it changes by a step.` })}
       <div class="hc"><div class="listhead pad1"><input data-aq="q" value="${esc(this._aq || "")}" placeholder="Search the log"><span class="grow"></span>
           ${ICON_BTN("a-copy", "mdi:content-copy", "Copy what's shown")}${ICON_BTN("a-clear", "mdi:trash-can-outline", "Clear the log", "", "danger", all.length ? "" : "disabled")}</div>
         <div class="chiprow pad1">${Object.entries(CAT).map(([c, [l, ic]]) => `<button class="fchip ${chips.has(c) ? "on" : ""}" data-act="a-chip" data-v="${c}"><ha-icon icon="${ic}"></ha-icon>${l} <span class="n">${n(c)}</span></button>`).join("")}

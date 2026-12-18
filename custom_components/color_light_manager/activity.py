@@ -1,11 +1,14 @@
 """Color Light & Scene Manager's Activity log: what the integration did, what it saw, what failed.
 
-Four categories, each switched on or off for this log and for Home Assistant's log separately (page → Activity):
+Five categories, each switched on or off for this log and for Home Assistant's log separately (page → Activity):
 
 - **Errors**: something didn't work (a command, a save, Zigbee2MQTT not reachable).
 - **Actions**: what the integration did: a scene started, Off, colours sent through color_light_manager.turn_on, a
   scene stored in Zigbee2MQTT or written to scenes.yaml, a scene learned, a card design saved or moved.
 - **Info**: what it saw: a Scene Group's scene changed (from, to, who), why a group left its scene.
+- **Drift**: a light that still matches its scene but sits off the scene's value (inside the tolerance): which light,
+  by how much, what share of its tolerance, its model and Fixture Profile, to find the lights and controllers that
+  drift. Off by default.
 - **Trace**: the detail, to follow a problem: every evaluation with its reasons, each command sent, Zigbee2MQTT
   messages. Off by default: it's a lot.
 
@@ -29,9 +32,9 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN, STORAGE_VERSION
 
 _LOGGER = logging.getLogger(__package__)
-CATS = ("error", "action", "info", "trace")
-DEFAULTS = {"log": {"error": True, "action": True, "info": True, "trace": False},
-            "ha": {"error": True, "action": False, "info": False, "trace": False}}
+CATS = ("error", "action", "info", "drift", "trace")
+DEFAULTS = {"log": {"error": True, "action": True, "info": True, "drift": False, "trace": False},
+            "ha": {"error": True, "action": False, "info": False, "drift": False, "trace": False}}
 KEEP = 500
 SAME_S = 60
 SAVE_DELAY_S = 10
@@ -130,6 +133,16 @@ def add(hass: HomeAssistant, cat: str, what: str, detail: str = "", *, subject: 
                            **({"extra": extra} if extra else {})})
     _save_later(hass)
     async_dispatcher_send(hass, SIGNAL)
+
+
+def wants(hass: HomeAssistant, cat: str) -> bool:
+    """Is this category switched on for either log? (so a costly entry isn't worked out for nothing)"""
+    t = _log(hass).targets
+    return bool(t["log"].get(cat) or t["ha"].get(cat))
+
+
+def drift(hass: HomeAssistant, what: str, detail: str = "", **kw: Any) -> None:
+    add(hass, "drift", what, detail, **kw)
 
 
 def error(hass: HomeAssistant, what: str, detail: str = "", **kw: Any) -> None:

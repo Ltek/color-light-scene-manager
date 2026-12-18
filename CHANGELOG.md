@@ -1,5 +1,26 @@
 # Changelog
 
+## v2026.12.18.26
+
+- **Scene Groups: no status chip.** The filled scene button (or Off) is the group's state; nothing lit means it's in no
+  scene. The "Left <scene>" line is gone.
+- **Drift**: while a group is in a scene, a line names the lights that still match it but sit off its values, inside
+  their tolerance: `Drift: Kitchen Cans +2%, Kitchen Island -3% +80 K` (the one using most of its tolerance first,
+  three at most, then `+N more`; hover for the light's value, the scene's and its tolerance). A light shows once it's
+  half its tolerance off. Works for Scene Builder, scenes.yaml and learned Zigbee2MQTT scenes; not under the strict
+  policy or for scenes that can't be read. The select's `None` state is unchanged.
+- **Drift log** (Activity → What's logged, off by default): notes a light's drift when it first shows and when it
+  changes by a step, with the scene, the light's value and the scene's, the share of its tolerance used, and its model
+  and Fixture Profile, to find the lights and controllers that drift.
+- **Fixture Profiles: scene-matching tolerances** (brightness %, colour xy, white K) per kind of light, over the Scene
+  Group's. Empty keeps the group's.
+- **Rows easier to read**: a Scene Group's, a scene's and a card design's facts are chips under the name (the entity id,
+  lights on, who set it, the Off route in green; learned in green, not learned in amber, part of a Scene Builder scene).
+- **Action icons larger and further apart**: 24px in a 40px round hit area, 8px apart (design guide updated).
+- **Card Designs**: each design shows the cards it's on ("On N cards", open it for the list, with **Move to the
+  integration** for cards still inline). The old "Cards on your dashboards" section is now **Unassigned cards**, shown
+  only when there are cards no design has yet or whose design is gone, with **Import all cards**.
+
 ## v2026.12.17.25
 
 - **Activity tab** (new): what Color Light & Scene Manager did (Actions: scenes started, Off and how it reached the

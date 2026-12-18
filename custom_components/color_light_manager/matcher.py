@@ -30,6 +30,13 @@ class Tolerances:
     position: float = 5.0  # covers
     temperature: float = 0.5  # climate target
 
+    def for_light(self, props: Mapping[str, Any] | None) -> "Tolerances":
+        """This light's own tolerances (its Fixture Profile's or its own settings) over the group's."""
+        if not props or not any(k in props for k in ("tol_brightness", "tol_xy", "tol_kelvin")):
+            return self
+        return Tolerances(float(props.get("tol_brightness", self.brightness_pct)), float(props.get("tol_xy", self.xy)),
+                          float(props.get("tol_kelvin", self.kelvin)), self.position, self.temperature)
+
     @classmethod
     def for_policy(cls, policy: str, base: "Tolerances") -> "Tolerances":
         if policy == STRICT:
@@ -50,9 +57,25 @@ class Tolerances:
 
 
 @dataclass(frozen=True)
+class Drift:
+    """How far a light that still matches is from the scene's own value (inside the tolerance).
+
+    ``diff`` is the light minus the scene (brightness in percentage points, white in Kelvin; a colour is a distance, so
+    it has no sign); ``tol`` is the tolerance it was judged against; ``now`` / ``want`` are the two values (None for a
+    colour)."""
+
+    kind: str  # brightness | kelvin | colour
+    diff: float
+    tol: float
+    now: float | None = None
+    want: float | None = None
+
+
+@dataclass(frozen=True)
 class Check:
     ok: bool
     reason: str = ""
+    drift: tuple[Drift, ...] = ()
 
 
 OK = Check(True)
@@ -108,30 +131,35 @@ def check_light(name: str, target: Mapping[str, Any], state: str, attrs: Mapping
     if want != "on" or policy == STICKY:
         return OK
     tol = Tolerances.for_policy(policy, tol)
+    drift: list[Drift] = []
     # Brightness
     tb, sb = _num(target.get("brightness")), _num(attrs.get("brightness"))
-    if tb is not None and sb is not None and abs(tb - sb) > tol.brightness_pct * 255 / 100:
-        return Check(False, f"{name}: brightness {round(sb / 2.55)} % vs {round(tb / 2.55)} %")
+    if tb is not None and sb is not None:
+        if abs(tb - sb) > tol.brightness_pct * 255 / 100:
+            return Check(False, f"{name}: brightness {round(sb / 2.55)} % vs {round(tb / 2.55)} %")
+        drift.append(Drift("brightness", (sb - tb) / 2.55, tol.brightness_pct, sb / 2.55, tb / 2.55))
     # Colour
     t_white, s_white = _is_white(target), _is_white(attrs)
     tk, sk = _kelvin_of(target), _kelvin_of(attrs)
     if t_white and s_white and tk is not None and sk is not None:
         if abs(tk - sk) > tol.kelvin:
             return Check(False, f"{name}: {round(sk)} K vs {round(tk)} K")
-        return OK
+        drift.append(Drift("kelvin", sk - tk, tol.kelvin, sk, tk))
+        return Check(True, "", tuple(drift))
     txy = _kelvin_xy(tk) if t_white and tk is not None else _xy_of(target)
     if txy is None:
-        return OK  # the scene set no colour
+        return Check(True, "", tuple(drift)) if drift else OK  # the scene set no colour
     sxy = _kelvin_xy(sk) if s_white and sk is not None else _xy_of(attrs)
     if sxy is None:
         return Check(False, f"{name}: no colour reported")
     d = math.dist(txy, sxy)
     if d > tol.xy:
         return Check(False, f"{name}: colour off by {d:.3f} (xy {sxy[0]:.3f},{sxy[1]:.3f} vs {txy[0]:.3f},{txy[1]:.3f})")
+    drift.append(Drift("colour", d, tol.xy))
     # Effect
     if (te := target.get("effect")) and str(te).lower() not in ("none", "off") and attrs.get("effect") != te:
         return Check(False, f"{name}: effect {attrs.get('effect')} vs {te}")
-    return OK
+    return Check(True, "", tuple(drift)) if drift else OK
 
 
 def check_entity(entity_id: str, target: Mapping[str, Any] | str, state: str, attrs: Mapping[str, Any],

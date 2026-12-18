@@ -110,6 +110,17 @@ class SceneResult:
     ok: bool
     reasons: list[str] = field(default_factory=list)
     targets: int = 0
+    drift: list[tuple[str, Any]] = field(default_factory=list)  # (light, matcher.Drift) while it still matches
+
+
+# The smallest drift worth a number: a bulb reports brightness in 1/254 steps, so 1 point is the finest it can show
+DRIFT_STEP = {"brightness": 1.0, "kelvin": 10.0, "colour": 0.004}
+DRIFT_UNIT = {"brightness": "%", "kelvin": " K", "colour": ""}
+
+
+def drift_text(kind: str, diff: float) -> str:
+    """+2 %, -80 K, 0.012 (a colour distance has no direction)."""
+    return f"{diff:.3f}" if kind == "colour" else f"{diff:+.0f}{DRIFT_UNIT[kind]}"
 
 
 class SceneGroup:
@@ -135,6 +146,7 @@ class SceneGroup:
         self._unsubs: list[CALLBACK_TYPE] = []
         self._eval_unsub: CALLBACK_TYPE | None = None
         self._grace_unsub: CALLBACK_TYPE | None = None
+        self._drift_seen: dict[tuple[str, str], int] = {}
 
     # ---- names / options
     @property
@@ -286,11 +298,12 @@ class SceneGroup:
         if targets is None:
             return SceneResult(scene, False, False, ["can't be read: matched by \"last started\" only"])
         tol, policy = self._tol(), self.group.get("policy", TOLERANT)
-        reasons, n = [], 0
+        reasons, n, drift = [], 0, []
         # A scene's intended values reach a light through its Fixture Profile (adjust): compare against what the
         # light was sent. Learned values are what the lights reported, so they're compared as they are.
         observed = bool(getattr(self.manager.source, "observed", lambda _s: False)(scene))
-        methods = self.manager.methods_fn() if self.manager.methods_fn and not observed else {}
+        props = self.manager.methods_fn() if self.manager.methods_fn else {}
+        methods = {} if observed else props
         if methods:
             from .fixtures import adjust  # noqa: PLC0415
 
@@ -300,10 +313,13 @@ class SceneGroup:
             if st is None or st.state in UNAVAILABLE:
                 continue  # unavailable members are ignored
             n += 1
-            chk = check_entity(eid, want, st.state, st.attributes, tol, policy)
+            # A fixture's own tolerances (its profile's, or its own) over the group's
+            chk = check_entity(eid, want, st.state, st.attributes, tol.for_light(props.get(eid)), policy)
             if not chk.ok:
                 reasons.append(chk.reason)
-        return SceneResult(scene, True, n > 0 and not reasons, reasons, n)
+            else:
+                drift.extend((eid, d) for d in chk.drift)
+        return SceneResult(scene, True, n > 0 and not reasons, reasons, n, drift)
 
     def _snapshot_now(self) -> dict[str, tuple[str, dict]]:
         out = {}
@@ -385,8 +401,57 @@ class SceneGroup:
             self.diverged_from = None
         self._changed(prev)
 
+    def drift_report(self, display: bool = True) -> list[dict[str, Any]]:
+        """While in a scene it still matches: each light's distance from the scene's own value, most of its tolerance
+        used first. ``display`` keeps only what is worth showing (half the tolerance, and at least one step); the log
+        keeps everything past one step. Nothing for a scene that can't be read or under the strict policy."""
+        if self.status != SCENE or not self.scene or self.group.get("policy", TOLERANT) != TOLERANT:
+            return []
+        res = self.results.get(self.scene)
+        if res is None or not res.readable:
+            return []
+        out = []
+        for eid, d in res.drift:
+            floor = DRIFT_STEP[d.kind]
+            if abs(d.diff) < max(floor, d.tol / 2 if display else 0):
+                continue
+            st = self.hass.states.get(eid)
+            out.append({"light": eid, "name": (st.name if st else eid), "kind": d.kind, "diff": round(d.diff, 3),
+                        "text": drift_text(d.kind, d.diff), "tol": d.tol, "now": d.now, "want": d.want,
+                        "use": round(abs(d.diff) / d.tol, 2) if d.tol else 0})
+        return sorted(out, key=lambda x: -x["use"])
+
+    @callback
+    def _note_drift(self) -> None:
+        """Log drift (Activity → Drift, off until switched on): when a light's drift first shows and when it changes by
+        a step, not on every check."""
+        if self.status != SCENE:
+            self._drift_seen.clear()
+            return
+        from . import activity  # noqa: PLC0415
+
+        if not activity.wants(self.hass, "drift"):
+            self._drift_seen.clear()
+            return
+        now = {}
+        for d in self.drift_report(display=False):
+            key = (d["light"], d["kind"])
+            q = round(d["diff"] / DRIFT_STEP[d["kind"]])
+            now[key] = q
+            if self._drift_seen.get(key) == q:
+                continue
+            note = self.manager.light_note_fn(d["light"]) if self.manager.light_note_fn else ""
+            unit = DRIFT_UNIT[d["kind"]]
+            vals = f"{d['now']:.0f}{unit} vs {d['want']:.0f}{unit} in the scene" if d["now"] is not None else "colour distance (xy)"
+            activity.drift(self.hass, f"{self.group['name']}: {d['name']} {d['kind']} {d['text']}",
+                           f"{self.scene_name(self.scene)}: {vals} · tolerance {d['tol']:g}{unit} ({round(d['use'] * 100)} % used)"
+                           + (f" · {note}" if note else ""),
+                           subject=self.id, extra={"group": self.group["name"], "scene": self.scene, **d, "note": note})
+        self._drift_seen = now
+
     @callback
     def _changed(self, prev: str) -> None:
+        self._note_drift()
         now = self.current_option()
         if now != prev:
             self.hass.bus.async_fire(
@@ -474,6 +539,7 @@ class SceneGroup:
             "source": self.source,
             "since": self.since.isoformat(),
             "diverged_from": self.diverged_from,
+            "drift": self.drift_report(),
             "lights": self.lights,
             "lights_on": self.lights_on,
             "results": {
@@ -490,6 +556,7 @@ class SceneGroupManager:
         self.groups: dict[str, SceneGroup] = {}
         self.z2m = None  # Z2M, when Zigbee2MQTT is reachable over MQTT
         self.methods_fn = None  # -> {light: Send Method}
+        self.light_note_fn = None  # light -> "Manufacturer Model · Fixture Profile" (for the drift log)
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY_GROUPS)
         self._unsubs: list[Callable[[], None]] = []
 

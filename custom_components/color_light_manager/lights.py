@@ -215,6 +215,12 @@ class LightSettings:
         self._eff = out
         return out
 
+    def note(self, entity_id: str) -> str:
+        """\"Manufacturer Model · Fixture Profile\" for a light, for the drift log."""
+        inf = self.info().get(entity_id) or {}
+        prof, _how = self.profile_for(entity_id, inf)
+        return " · ".join(x for x in (" ".join(y for y in (inf.get("manufacturer"), inf.get("model")) if y), (prof or {}).get("name")) if x)
+
     def method(self, entity_id: str) -> dict[str, Any]:
         return self.effective().get(entity_id) or {}
 

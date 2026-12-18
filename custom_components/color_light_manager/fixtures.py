@@ -8,6 +8,8 @@ A profile is a named set of properties:
 - ``brightness_floor``: the lowest level (1–254) the fixture visibly lights at; 1–255 is spread over floor–255, so
   1 % is the dimmest visible level on every fixture;
 - ``no_transition``: drop ``transition`` (for controllers that ignore it, or flash with it);
+- ``tol_brightness`` / ``tol_xy`` / ``tol_kelvin``: how far the fixture may sit from a scene and still match it
+  (over the Scene Group's tolerances);
 - ``kelvin_offset``, ``gain_r`` / ``gain_g`` / ``gain_b``: colour tuning, so the same colour looks the same on
   different fixtures: a white is shifted by the offset, a colour's channels are scaled by the gains.
 
@@ -29,7 +31,7 @@ from homeassistant.util import color as cu
 
 WHITE_FORMATS = ("kelvin", "xy", "hs", "rgb", "rgbw", "rgbww")
 PROPS = ("white", "effect_separate", "kelvin_min", "kelvin_max", "brightness_floor", "no_transition",
-         "kelvin_offset", "gain_r", "gain_g", "gain_b")
+         "kelvin_offset", "gain_r", "gain_g", "gain_b", "tol_brightness", "tol_xy", "tol_kelvin")
 DEVICE_TYPES = ("RGBCCT", "RGBW", "RGB", "CCT", "Dimmer", "On/off")
 GLEDOPTO_PRO = {
     "id": "gledopto_rgbcct_pro",
@@ -82,6 +84,10 @@ def clean_props(raw: Mapping[str, Any] | None, override: bool = False) -> dict[s
     num("kelvin_max", 1000, 10000)
     num("brightness_floor", 1, 254)
     num("kelvin_offset", -3000, 3000)
+    # How far this kind of light may sit from a scene and still count as in it (over the Scene Group's)
+    num("tol_brightness", 0.5, 25, integer=False)
+    num("tol_xy", 0.002, 0.2, integer=False)
+    num("tol_kelvin", 10, 1000)
     for g in ("gain_r", "gain_g", "gain_b"):
         num(g, 0.2, 2.0, integer=False)
         if out.get(g) == 1.0 and not override:

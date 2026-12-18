@@ -183,6 +183,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await z2m.async_start()
     groups.z2m = z2m
     groups.methods_fn = lights.effective
+    groups.light_note_fn = lights.note
     built = BuiltScenes(hass, lambda: groups.z2m, lights.effective)
     await built.async_load()
     hass.data[DATA_BUILT] = built

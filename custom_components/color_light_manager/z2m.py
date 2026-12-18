@@ -5,6 +5,10 @@ command (`<base>/<group>/set`) is one Zigbee broadcast: every light in the group
 Home Assistant (a light group, an HA scene, `light.turn_on` on several lights) sends a command per light, which
 visibly ripples. A Z2M group needn't exist in Home Assistant as a light: its scenes are enough.
 
+It also publishes its devices on `<base>/bridge/devices`, retained: each one's Zigbee model and manufacturer (what the
+device says), and Zigbee2MQTT's definition (vendor, model number, description, and what the light exposes, such as
+its white range). The Lights tab uses them to list the kinds of light found, so a Fixture Profile can be made for each.
+
 Members are matched to Home Assistant lights through the device registry (Z2M devices are identified as
 `zigbee2mqtt_<ieee address>`).
 """
@@ -40,6 +44,43 @@ class Z2MGroup:
                 "scenes": [{"id": k, "name": v} for k, v in sorted(self.scenes.items())]}
 
 
+def _light_exposes(exposes: Any) -> list[dict[str, Any]]:
+    out = []
+    for e in exposes or []:
+        if isinstance(e, dict) and e.get("type") == "light":
+            out.append(e)
+    return out
+
+
+def device_summary(d: Any) -> dict[str, Any] | None:
+    """One device from `bridge/devices`, kept only if it's a light: who made it, its model, its white range."""
+    if not isinstance(d, dict) or not d.get("ieee_address"):
+        return None
+    df = d.get("definition") if isinstance(d.get("definition"), dict) else {}
+    lights = _light_exposes(df.get("exposes"))
+    if not lights:
+        return None
+    feats: set[str] = set()
+    mired = []
+    for lt in lights:
+        for f in lt.get("features") or []:
+            if not isinstance(f, dict):
+                continue
+            feats.add(str(f.get("name") or f.get("property") or ""))
+            if f.get("name") == "color_temp" and isinstance(f.get("value_min"), (int, float)) and isinstance(f.get("value_max"), (int, float)):
+                mired.append((f["value_min"], f["value_max"]))
+    kelvin = None
+    if mired:
+        lo, hi = min(m[0] for m in mired), max(m[1] for m in mired)
+        if lo > 0 and hi > 0:
+            kelvin = [round(1_000_000 / hi), round(1_000_000 / lo)]
+    return {"ieee": str(d["ieee_address"]).lower(), "friendly_name": str(d.get("friendly_name") or ""),
+            "zigbee_model": str(d.get("model_id") or ""), "zigbee_manufacturer": str(d.get("manufacturer") or ""),
+            "model": str(df.get("model") or ""), "vendor": str(df.get("vendor") or ""), "description": str(df.get("description") or ""),
+            "endpoints": len(lights), "features": sorted(x for x in feats if x), "kelvin": kelvin,
+            "software": str(d.get("software_build_id") or ""), "supported": bool(d.get("supported", True))}
+
+
 class Z2M:
     def __init__(self, hass: HomeAssistant, base: str = DEFAULT_BASE) -> None:
         self.hass = hass
@@ -47,6 +88,7 @@ class Z2M:
         self.groups: dict[str, Z2MGroup] = {}
         self.available = False
         self._raw: list[dict[str, Any]] = []
+        self.devices: dict[str, dict[str, Any]] = {}  # ieee (lower case) -> what Zigbee2MQTT knows of it
         self._unsub: CALLBACK_TYPE | None = None
         self._listeners: list[Callable[[], None]] = []
 
@@ -62,13 +104,32 @@ class Z2M:
         except HomeAssistantError as err:
             _LOGGER.warning("Zigbee2MQTT groups not read: %s", err)
             return
+        try:
+            self._unsubs = [await mqtt.async_subscribe(self.hass, f"{self.base}/bridge/devices", self._on_devices)]
+        except HomeAssistantError as err:
+            _LOGGER.debug("Zigbee2MQTT devices not read: %s", err)
+            self._unsubs = []
         self.available = True
+
+    @callback
+    def _on_devices(self, msg: Any) -> None:
+        try:
+            data = json.loads(msg.payload)
+        except (TypeError, ValueError):
+            return
+        if isinstance(data, list):
+            self.devices = {d["ieee"]: d for d in (device_summary(x) for x in data) if d}
+            for cb in list(self._listeners):
+                cb()
 
     @callback
     def stop(self) -> None:
         if self._unsub is not None:
             self._unsub()
             self._unsub = None
+        for u in getattr(self, "_unsubs", []):
+            u()
+        self._unsubs = []
         self.available = False
 
     def on_change(self, cb: Callable[[], None]) -> Callable[[], None]:

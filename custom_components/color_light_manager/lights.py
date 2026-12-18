@@ -27,7 +27,7 @@ from homeassistant.util import dt as dt_util
 
 from .apply import WHITE_FORMATS
 from .const import DOMAIN, STORAGE_VERSION
-from .fixtures import GLEDOPTO_PRO, PROPS, clean_props, device_type, matches
+from .fixtures import GLEDOPTO_PRO, PROPS, clean_props, device_type, matches, specificity
 from .play import capture_light
 
 STORAGE_KEY_LIGHTS = f"{DOMAIN}.lights"
@@ -44,10 +44,11 @@ class LightSettings:
         self.methods: dict[str, dict[str, Any]] = {}
         self.last_colors: dict[str, dict[str, Any]] = {}
         self.favorites: list[dict[str, Any]] = []
-        self.profiles: list[dict[str, Any]] = []      # Fixture Profiles, in rule order
+        self.profiles: list[dict[str, Any]] = []      # Fixture Profiles (the most specific matching rule wins; a tie goes to the older one)
         self.assigned: dict[str, str] = {}             # light -> profile id picked by hand ("none" = no profile)
         self._eff: dict[str, dict[str, Any]] | None = None   # cached effective properties per light
         self._info: dict[str, dict[str, Any]] | None = None  # cached device info per light
+        self.z2m = None  # the Z2M link, for what Zigbee2MQTT knows of each light's device
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY_LIGHTS)
         self._unsub = None
         self._push_unsub: CALLBACK_TYPE | None = None
@@ -172,8 +173,16 @@ class LightSettings:
             dev = dreg.async_get(ent.device_id) if ent and ent.device_id else None
             area_id = (ent.area_id if ent else None) or (dev.area_id if dev else None)
             area = areg.async_get_area(area_id) if area_id else None
+            ieee = next((str(i[1]).removeprefix("zigbee2mqtt_").lower() for i in (dev.identifiers if dev else ())
+                         if i[0] == "mqtt" and str(i[1]).startswith("zigbee2mqtt_0x")), None)
+            z2m = (getattr(self.z2m, "devices", None) or {}).get(ieee) if ieee else None
+            a = st.attributes
+            kel = [a.get("min_color_temp_kelvin"), a.get("max_color_temp_kelvin")]
             out[st.entity_id] = {
                 "name": st.attributes.get("friendly_name") or st.entity_id,
+                **({"z2m": z2m} if z2m else {}),
+                **({"kelvin": [int(kel[0]), int(kel[1])]} if all(isinstance(k, (int, float)) for k in kel) else {}),
+                "integration": (ent.platform if ent else "") or "",
                 "manufacturer": (dev.manufacturer if dev else None) or "",
                 "model": (dev.model if dev else None) or "",
                 "device_type": device_type(st.attributes),
@@ -193,10 +202,10 @@ class LightSettings:
             if p is not None:
                 return p, "chosen"
         info = info if info is not None else self.info().get(entity_id) or {}
-        for p in self.profiles:
-            if matches(p.get("match") or {}, info):
-                return p, "rule"
-        return None, ""
+        # The most specific matching rule wins (model > manufacturer > device type); a tie goes to the older profile
+        best = max((p for p in self.profiles if matches(p.get("match") or {}, info)),
+                   key=lambda p: specificity(p.get("match") or {}), default=None)
+        return (best, "rule") if best else (None, "")
 
     def effective(self) -> dict[str, dict[str, Any]]:
         """light -> the properties it's driven with: its own overrides on top of its profile's."""
@@ -233,6 +242,29 @@ class LightSettings:
             out[eid] = {**inf, "profile": prof["id"] if prof else None, "profile_how": how,
                         "overrides": self.methods.get(eid) or {}, "effective": eff.get(eid) or {}}
         return out
+
+    def light_kinds(self) -> list[dict[str, Any]]:
+        """The kinds of light found (manufacturer + model + device type), each with its lights, the profile that
+        covers them (if one does) and what Zigbee2MQTT knows of the model: for "Create profile"."""
+        kinds: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for eid, inf in self.info().items():
+            if not (inf.get("manufacturer") or inf.get("model")):
+                continue
+            key = (inf.get("manufacturer") or "", inf.get("model") or "", inf.get("device_type") or "")
+            k = kinds.setdefault(key, {"manufacturer": key[0], "model": key[1], "device_type": key[2], "lights": [],
+                                       "profiles": set(), "z2m": None, "kelvin": None, "integration": inf.get("integration", "")})
+            k["lights"].append(eid)
+            prof, how = self.profile_for(eid, inf)
+            if prof:
+                k["profiles"].add(prof["id"])
+            k["z2m"] = k["z2m"] or inf.get("z2m")
+            k["kelvin"] = k["kelvin"] or (inf.get("z2m") or {}).get("kelvin") or inf.get("kelvin")
+        out = []
+        for k in kinds.values():
+            z = k["z2m"] or {}
+            name = " ".join(x for x in (z.get("vendor") or k["manufacturer"], z.get("description") or k["model"]) if x)
+            out.append({**k, "profiles": sorted(k["profiles"]), "name": name, "covered": len(k["profiles"]) > 0})
+        return sorted(out, key=lambda k: (k["covered"], -len(k["lights"]), k["name"].lower()))
 
     def profiles_state(self) -> list[dict[str, Any]]:
         counts: dict[str, int] = {}

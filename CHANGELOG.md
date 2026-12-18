@@ -1,5 +1,20 @@
 # Changelog
 
+## v2026.12.18.27
+
+- **Lights found** (Lights → Fixture Profiles): every kind of light in Home Assistant, by manufacturer and model, with
+  how many lights it has and what Zigbee2MQTT knows of it (read from `bridge/devices`: the Zigbee model and manufacturer
+  the device reports, the definition's vendor and model number, its white range, its channels). **Create profile**
+  makes a Fixture Profile with a rule for that model (it opens to set how it's driven); **Create a profile for each**
+  does them all. Kinds with a profile show which one.
+- **No more profile order**: the profile whose rule fits a light most closely wins (a model before a manufacturer
+  before a device type), so the up / down buttons are gone.
+- **Fixture Profile rows** follow the design guide: the name with an "N lights" tag, the rule and the settings as
+  chips; Edit opens the profile in place.
+- **Lights list**: each light's facts (entity id, make and model, type, area) and how it's driven (profile, white,
+  effect) are chips; its own settings are in the accent colour. The pencil opens the controls under it.
+- **Area and Label filters** show only what's picked (or **All**); each list opens on its own.
+
 ## v2026.12.18.26
 
 - **Scene Groups: no status chip.** The filled scene button (or Off) is the group's state; nothing lit means it's in no

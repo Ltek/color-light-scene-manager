@@ -182,6 +182,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     z2m = Z2M(hass, entry.options.get(CONF_Z2M_BASE) or DEFAULT_BASE)
     await z2m.async_start()
     groups.z2m = z2m
+    lights.z2m = z2m
     groups.methods_fn = lights.effective
     groups.light_note_fn = lights.note
     built = BuiltScenes(hass, lambda: groups.z2m, lights.effective)
@@ -189,6 +190,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data[DATA_BUILT] = built
     entry.async_on_unload(z2m.stop)
     entry.async_on_unload(z2m.on_change(lambda: [g.evaluate() for g in groups.groups.values()] and None))
+    entry.async_on_unload(z2m.on_change(lambda: lights._registry_changed(None)))
 
     @callback
     def _devices_changed(_event: Event) -> None:

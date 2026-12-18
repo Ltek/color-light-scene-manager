@@ -132,3 +132,32 @@ async def test_page_commands(theater, gledopto, hass_ws_client):
     assert r["success"] and r["result"]["saved_profile"] == "cct"
     assert (await call("fixtures/assign", lights=["light.slats"], profile="cct"))["success"]
     assert (await call("fixtures/preview", lights=["light.slats"], value={"brightness": 100}, props={"light.slats": {"gain_r": 0.5}}))["success"]
+
+
+def test_z2m_device_summary():
+    from custom_components.color_light_manager.z2m import device_summary
+
+    d = device_summary({"ieee_address": "0xF0D1B80000072AEB", "friendly_name": "Deck strip", "model_id": "FLEX RGBW",
+                        "manufacturer": "LEDVANCE", "software_build_id": "1.2",
+                        "definition": {"model": "4052899926110", "vendor": "OSRAM", "description": "Flex RGBW",
+                                       "exposes": [{"type": "light", "features": [
+                                           {"name": "state"}, {"name": "brightness"},
+                                           {"name": "color_temp", "value_min": 153, "value_max": 526}, {"name": "color_xy"}]}]}})
+    assert d["ieee"] == "0xf0d1b80000072aeb" and d["zigbee_model"] == "FLEX RGBW" and d["vendor"] == "OSRAM"
+    assert d["kelvin"] == [1901, 6536] and "color_xy" in d["features"]
+    assert device_summary({"ieee_address": "0x1", "definition": {"exposes": [{"type": "switch"}]}}) is None
+    assert device_summary({"ieee_address": "0x2", "type": "Coordinator"}) is None
+
+
+async def test_most_specific_rule_and_light_kinds(theater, gledopto):
+    lights = gledopto
+    # A broad rule saved after the specific one doesn't take its lights; a narrower one does, whatever the order
+    await lights.async_save_profile({"name": "Any Gledopto", "match": {"manufacturer": "Gledopto"}, "props": {"no_transition": True}})
+    assert lights.lights_state()["light.tray_1"]["profile"] == "gledopto_rgbcct_pro"
+    lights.profiles.reverse()
+    lights._eff = None
+    assert lights.lights_state()["light.tray_1"]["profile"] == "gledopto_rgbcct_pro"
+    kinds = {(k["manufacturer"], k["model"]): k for k in lights.light_kinds()}
+    k = kinds[("Gledopto", "Zigbee LED Controller RGB+CCT (pro)")]
+    assert sorted(k["lights"]) == ["light.riser", "light.tray_1"] and k["covered"] and k["profiles"] == ["gledopto_rgbcct_pro"]
+    assert k["name"] == "Gledopto Zigbee LED Controller RGB+CCT (pro)"

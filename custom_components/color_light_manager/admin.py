@@ -66,6 +66,7 @@ def builder_state(hass: HomeAssistant) -> dict[str, Any]:
         "effective": lights.effective(),
         "light_info": lights.lights_state(),
         "fixture_profiles": lights.profiles_state(),
+        "light_kinds": lights.light_kinds(),
         "last_colors": lights.last_colors,
         "favorites": lights.favorites,
     }

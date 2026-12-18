@@ -3,7 +3,7 @@
 // them into scenes.yaml, compare each with its copy, and keep the results. Scene Groups: a set of lights and the
 // scenes that replace each other on them; the page edits them and shows which scene each is in, and why. Plain JS,
 // no build step.
-// Version: v2026.12.18.26
+// Version: v2026.12.18.27
 
 const DOMAIN = "color_light_manager";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -134,13 +134,16 @@ class ColorLightManagerPanel extends HTMLElement {
     if (act.startsWith("sx-")) { this._sxClick(act, b); return; }
     if (act.startsWith("a-")) { this._actClick(act, b); return; }
     if (act.startsWith("s-")) { this._sceneClick(act, b); return; }
-    if ((act.startsWith("l-") && act !== "l-chip" && act !== "l-chips-clear") || act.startsWith("f-")) { this._lightsClick(act, b); return; }
+    if ((act.startsWith("l-") && !["l-chip", "l-chips-clear", "l-all", "l-fold", "l-edit"].includes(act)) || act.startsWith("f-")) { this._lightsClick(act, b); return; }
     if (act.startsWith("p-")) { this._paletteClick(act, b); return; }
     if (act.startsWith("dz-")) { this._designClick(act, b); return; }
     if (act.startsWith("x-")) { this._fxClick(act, b); return; }
     if (act === "fold") { this._folds ||= new Set(); this._folds.has(v) ? this._folds.delete(v) : this._folds.add(v); this._render(); return; }
     if (act === "l-chip") { this._lchips ||= new Set(); this._lchips.has(v) ? this._lchips.delete(v) : this._lchips.add(v); this._render(); return; }
     if (act === "l-chips-clear") { this._lchips = new Set(); this._render(); return; }
+    if (act === "l-all") { for (const k of [...(this._lchips || [])]) if (k.startsWith(v)) this._lchips.delete(k); this._render(); return; }
+    if (act === "l-fold") { this._lfold ||= new Set(); this._lfold.has(v) ? this._lfold.delete(v) : this._lfold.add(v); this._render(); return; }
+    if (act === "l-edit") { const e = b.dataset.group; this._ledit ||= new Set(); this._ledit.has(e) ? this._ledit.delete(e) : this._ledit.add(e); this._render(); return; }
     if (act === "m-methods") { this._send({ type: "migration/import_methods", data: {} }); return; }
     if (act === "s-from-yaml") { this._sceneFromYaml(b.dataset.e); return; }
     if (act === "verdict") {
@@ -881,6 +884,19 @@ const STYLE = `
   .drift { margin-top: 8px; font-size: var(--ltek-fs-label); color: var(--secondary-text-color); }
   .drift .dl { color: var(--primary-text-color); }
   .drift b { font-weight: 600; }
+  .subfold { border-top: 1px solid var(--clm-line); margin-top: 8px; }
+  .subhead { display: flex; align-items: center; gap: 8px; width: 100%; padding: 12px 16px; border: 0; background: none; color: var(--clm-c-theme-accent);
+    font: inherit; font-size: var(--ltek-fs-group); font-weight: var(--ltek-fw-semibold); cursor: pointer; text-align: left; }
+  .subhead.small { width: auto; padding: 4px 0; font-size: var(--ltek-fs-label); }
+  .subhead .grow { flex: 1; }
+  .subhead .chev { width: 8px; height: 8px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); transition: transform .15s; flex: none; }
+  .subhead .chev.open { transform: rotate(45deg); }
+  .fsum { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 0 16px; margin: 0 0 6px; }
+  .fsum .subhead.small { min-width: 92px; }
+  .fsel { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chiprow.fopen { padding-left: 32px; }
+  .fxedit { border-top: 1px solid var(--clm-line); padding-top: 12px; box-shadow: inset 3px 0 0 var(--clm-c-theme-accent); }
+  .lrow3.light.editing { background: var(--ltek-c-accent-fade-soft); }
   .uses { margin: 0 16px 8px; border: 1px solid var(--clm-line); border-radius: var(--ltek-r-ctrl); }
   .uses > .srow:first-child { border-top: 0; }
   /* List rows (§2 Section rows): a 20px accent leading icon (or the light's swatch), the name, a one-line description,
@@ -1224,22 +1240,73 @@ Object.assign(ColorLightManagerPanel.prototype, {
     return out.join(" · ") || "defaults";
   },
 
+  _propsChips(p) {
+    const c = [];
+    if (p.white) c.push(TCHIP(`white as ${p.white === "kelvin" ? "Kelvin" : p.white}`, "mdi:white-balance-sunny"));
+    if (p.effect_separate) c.push(TCHIP("effect separately", "mdi:auto-fix"));
+    if (p.effect_separate === false) c.push(TCHIP("effect together", "mdi:auto-fix"));
+    if (p.kelvin_min || p.kelvin_max) c.push(TCHIP(`${p.kelvin_min || "…"}–${p.kelvin_max || "…"} K`, "mdi:thermometer"));
+    if (p.brightness_floor) c.push(TCHIP(`floor ${Math.round(p.brightness_floor / 2.55)}%`, "mdi:brightness-5"));
+    if (p.no_transition) c.push(TCHIP("no transition", "mdi:transition"));
+    if (p.kelvin_offset) c.push(TCHIP(`white ${p.kelvin_offset > 0 ? "+" : ""}${p.kelvin_offset} K`, "mdi:tune-variant"));
+    const g = ["r", "g", "b"].filter((k) => p[`gain_${k}`] != null && p[`gain_${k}`] !== 1);
+    if (g.length) c.push(TCHIP(`tuned ${g.map((k) => `${k.toUpperCase()}×${p[`gain_${k}`]}`).join(" ")}`, "mdi:palette-outline"));
+    const tl = [p.tol_brightness != null ? `${p.tol_brightness}%` : "", p.tol_xy != null ? `${p.tol_xy} xy` : "", p.tol_kelvin != null ? `${p.tol_kelvin} K` : ""].filter(Boolean);
+    if (tl.length) c.push(TCHIP(`tolerance ${tl.join(", ")}`, "mdi:approximately-equal"));
+    return c.join("") || TCHIP("defaults", "", "", "Sends like any light");
+  },
+
   _renderFixtureProfiles(st) {
-    const ps = st.fixture_profiles || [];
-    if (this._fxdraft) return this._fold("fixtures", "Fixture Profiles", this._renderProfileEditor(st), { open: true });
-    const rows = ps.map((p, i) => `<div class="lrow2">
-        <ha-icon class="lead-icon" icon="mdi:led-strip-variant"></ha-icon>
-        <div class="linfo"><div class="lname">${esc(p.name)} <span class="tchip">${p.lights} light${p.lights === 1 ? "" : "s"}</span></div>
-          <div class="sdesc">${[p.match?.manufacturer, p.match?.model, p.match?.device_type].filter(Boolean).map(esc).join(" · ") || "No rule: picked by hand only"}</div>
-          <div class="sdesc">${esc(this._propsLabel(p.props || {}))}</div></div>
-        <span class="acticons">${ICON_BTN("x-up", "mdi:chevron-up", "Earlier (the first matching rule wins)", p.id, "", i ? "" : "disabled")}${ICON_BTN("x-down", "mdi:chevron-down", "Later", p.id, "", i < ps.length - 1 ? "" : "disabled")}
-          ${ICON_BTN("x-edit", "mdi:pencil", "Edit", p.id)}${ICON_BTN("x-delete", "mdi:trash-can-outline", "Delete", p.id, "danger", `data-name="${esc(p.name)}"`)}</span></div>`).join("");
+    const ps = st.fixture_profiles || [], d = this._fxdraft;
+    const row = (p) => {
+      if (d && d.id === p.id) return `<div class="fxedit">${this._renderProfileEditor(st)}</div>`;
+      const m = p.match || {};
+      const rule = [m.manufacturer ? TCHIP(esc(m.manufacturer), "mdi:factory") : "", m.model ? TCHIP(esc(m.model), "mdi:barcode") : "",
+        m.device_type ? TCHIP(esc(m.device_type), "mdi:lightbulb-outline") : ""].filter(Boolean).join("") || TCHIP("picked by hand only", "mdi:hand-pointing-right", "", "No rule: only lights you pick it for");
+      return `<div class="lrow2"><ha-icon class="lead-icon" icon="mdi:led-strip-variant"></ha-icon>
+        <div class="linfo"><div class="lname">${esc(p.name)} <span class="tchip ${p.lights ? "link" : ""}">${p.lights} light${p.lights === 1 ? "" : "s"}</span></div>
+          <div class="meta">${rule}</div><div class="meta">${this._propsChips(p.props || {})}</div></div>
+        <span class="acticons">${ICON_BTN("x-edit", "mdi:pencil", "Edit", p.id)}${ICON_BTN("x-delete", "mdi:trash-can-outline", "Delete", p.id, "danger", `data-name="${esc(p.name)}"`)}</span></div>`;
+    };
+    const rows = (d && !d.id ? `<div class="fxedit">${this._renderProfileEditor(st)}</div>` : "") + ps.map(row).join("");
     return this._fold("fixtures", "Fixture Profiles", `<div class="listhead pad0"><button class="addbtn" data-act="x-new"><ha-icon icon="mdi:plus"></ha-icon>Fixture Profile</button><span class="grow"></span>
         ${ICON_BTN("x-import", "mdi:import", "Import Fixture Profiles")}${ICON_BTN("x-export", "mdi:export-variant", "Export every Fixture Profile", "", "", ps.length ? "" : "disabled")}</div>
-      <div class="rowsbox">${rows || `<div class="pad muted">No Fixture Profiles.</div>`}</div>`,
+      <div class="rowsbox">${rows || `<div class="pad muted">No Fixture Profiles.</div>`}</div>
+      ${this._renderKinds(st)}`,
       { intro: `How a kind of controller wants to be driven: how a white is sent, the effect in its own command, its white range, the lowest level it
-        lights at, no transition, and colour tuning. A light gets the first profile whose rule matches its device (manufacturer, model, type), or one
-        you pick for it, and can still change single settings in the list below.`, extra: `<span class="sub-n">· ${ps.length}</span>` });
+        lights at, no transition, colour tuning and how far it may sit from a scene. A light gets the profile whose rule fits its device most
+        closely (a model before a manufacturer before a device type), or one you pick for it, and can still change single settings in Lights below.`,
+        open: !!d, extra: `<span class="sub-n">· ${ps.length}</span>` });
+  },
+
+  /** The kinds of light found (from the device registry, and Zigbee2MQTT's device list): one row each, "Create profile". */
+  _renderKinds(st) {
+    const kinds = st.light_kinds || [], info = st.light_info || {}, ps = st.fixture_profiles || [];
+    const todo = kinds.filter((k) => !k.covered), done = kinds.length - todo.length;
+    const open = (this._kindsOpen ??= todo.length > 0);
+    const row = (k, i) => {
+      const z = k.z2m || {};
+      const names = k.lights.map((e) => info[e]?.name || e);
+      const meta = [TCHIP(`${k.lights.length} light${k.lights.length === 1 ? "" : "s"}`, "mdi:lightbulb-multiple-outline", "", names.join("\n")),
+        k.device_type ? TCHIP(esc(k.device_type), "mdi:lightbulb-outline") : "",
+        z.zigbee_model ? TCHIP(`Zigbee model ${esc(z.zigbee_model)}`, "mdi:zigbee", "", "What the device reports") : "",
+        z.zigbee_manufacturer && z.zigbee_manufacturer !== z.vendor ? TCHIP(esc(z.zigbee_manufacturer), "mdi:factory", "", "The manufacturer the device reports (Zigbee2MQTT's definition says " + esc(z.vendor) + ")") : "",
+        z.model ? TCHIP(`definition ${esc(z.model)}`, "mdi:book-open-variant", "mono", "Zigbee2MQTT's definition (vendor's model number)") : "",
+        k.kelvin ? TCHIP(`${k.kelvin[0]}–${k.kelvin[1]} K reported`, "mdi:thermometer") : "",
+        z.endpoints > 1 ? TCHIP(`${z.endpoints} channels`, "mdi:call-split") : "",
+        !k.z2m && k.integration ? TCHIP(esc(k.integration), "mdi:puzzle-outline") : "",
+        k.covered ? TCHIP(k.profiles.map((id) => esc((ps.find((p) => p.id === id) || {}).name || id)).join(", "), "mdi:link-variant", "good", "Covered by") : ""].filter(Boolean).join("");
+      return `<div class="lrow2"><ha-icon class="lead-icon" icon="${k.z2m ? "mdi:zigbee" : "mdi:lightbulb-question-outline"}"></ha-icon>
+        <div class="linfo"><div class="lname">${esc(k.name || k.model || k.manufacturer)}</div>
+          <div class="sdesc">${esc(k.manufacturer)}${k.model ? ` · ${esc(k.model)}` : ""}</div><div class="meta">${meta}</div></div>
+        <span class="acticons">${k.covered ? "" : `<button class="btn small accent" data-act="x-kind" data-i="${kinds.indexOf(k)}" title="Make a Fixture Profile with a rule for this manufacturer and model">Create profile</button>`}</span></div>`;
+    };
+    return `<div class="subfold"><button class="subhead" data-act="x-kinds" aria-expanded="${open}"><span class="chev ${open ? "open" : ""}" aria-hidden="true"></span>
+        Lights found <span class="sub-n">· ${todo.length} without a profile${done ? `, ${done} with one` : ""}</span><span class="grow"></span></button>
+      ${open ? `<div class="fold-intro">Every kind of light in Home Assistant, by manufacturer and model${st.z2m?.available ? ", with what Zigbee2MQTT knows of it" : ""}.
+          <b>Create profile</b> makes one with a rule for that model, which covers all its lights; then set how it's driven.</div>
+        ${todo.length > 1 ? `<div class="listhead pad1"><span class="grow"></span><button class="btn small" data-act="x-kind-all">Create a profile for each (${todo.length})</button></div>` : ""}
+        <div class="rowsbox">${kinds.map(row).join("") || `<div class="pad muted">No lights with a manufacturer or model found.</div>`}</div>` : ""}</div>`;
   },
 
   _renderProfileEditor(st) {
@@ -1258,7 +1325,7 @@ Object.assign(ColorLightManagerPanel.prototype, {
         <label>Manufacturer <input data-xm="manufacturer" list="xm-man" value="${esc(m.manufacturer || "")}"></label>${dl("xm-man", vals("manufacturer"))}
         <label>Model <input data-xm="model" list="xm-mod" value="${esc(m.model || "")}"></label>${dl("xm-mod", vals("model"))}
         <label>Device type <select data-xm="device_type"><option value="">Any</option>${["RGBCCT", "RGBW", "RGB", "CCT", "Dimmer", "On/off"].map((t) => `<option ${m.device_type === t ? "selected" : ""}>${t}</option>`).join("")}</select></label>
-        <div class="muted">${covered.length ? `Covers now: ${covered.map((e) => esc(info[e].name)).join(", ")}` : "Covers no lights now (save to see the lights a new rule covers)."}</div>
+        <div class="meta">${covered.length ? `<span class="chiplbl">Covers now</span>${covered.map((e) => TCHIP(esc(info[e].name), "mdi:lightbulb-outline", "", e)).join("")}` : `<span class="muted">Covers no lights now (save to see the lights a new rule covers).</span>`}</div>
         <div class="gsub">Sending</div>
         <label>White as <select data-xp="white">${WHITE_FORMATS.map(([v, l]) => `<option value="${v}" ${(p.white || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
         <label class="chk"><input type="checkbox" data-xp="effect_separate" ${p.effect_separate ? "checked" : ""}> Send an effect in its own command (colour first)</label>
@@ -1323,9 +1390,23 @@ Object.assign(ColorLightManagerPanel.prototype, {
     }
     if (act === "x-cal") { this._calShow(); return; }
     if (act === "x-delete") { if (confirm(`Delete the Fixture Profile "${b.dataset.name}"? Its lights go back to the defaults (or another matching profile); their own settings stay.`)) this._send({ type: "fixtures/delete", data: { profile: id } }); return; }
-    const ids = ps.map((p) => p.id), i = ids.indexOf(id);
-    if (act === "x-up" && i > 0) { [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]]; this._send({ type: "fixtures/order", data: { ids } }); return; }
-    if (act === "x-down" && i >= 0 && i < ids.length - 1) { [ids[i + 1], ids[i]] = [ids[i], ids[i + 1]]; this._send({ type: "fixtures/order", data: { ids } }); return; }
+    if (act === "x-kinds") { this._kindsOpen = !this._kindsOpen; this._render(); return; }
+    if (act === "x-kind" || act === "x-kind-all") {
+      const kinds = this._state.light_kinds || [];
+      const pick = act === "x-kind" ? [kinds[Number(b.dataset.i)]].filter(Boolean) : kinds.filter((k) => !k.covered);
+      if (act === "x-kind-all" && !confirm(`Make ${pick.length} Fixture Profiles, one per kind of light? Each starts with the defaults: set how it's driven after.`)) return;
+      let n = 0, last = null;
+      for (const k of pick) {
+        try { last = await this._hass.callWS({ type: `${DOMAIN}/fixtures/save`, profile: { name: k.name || k.model, match: { manufacturer: k.manufacturer, model: k.model, device_type: "" }, props: {} } }); n++; }
+        catch (err) { this._msg = { err: true, text: err?.message || String(err) }; }
+      }
+      if (last) {
+        this._state = last;
+        if (pick.length === 1) { const p = (last.fixture_profiles || []).find((x) => x.id === last.saved_profile); if (p) { this._fxdraft = clone({ id: p.id, name: p.name, match: { manufacturer: "", model: "", device_type: "", ...(p.match || {}) }, props: p.props || {} }); this._fxbase = JSON.stringify(this._fxdraft); this._cal = {}; } }
+        this._msg = { text: n === 1 ? `Fixture Profile made: ${pick[0].name}. Set how it's driven, then Save.` : `${n} Fixture Profiles made.` };
+      }
+      this._render(); return;
+    }
     if (act === "x-export") { this._dialog("Export Fixture Profiles", JSON.stringify({ type: "color_light_manager.fixture_profiles", version: 1, profiles: ps.map(({ lights, ...p }) => p) }, null, 2), { note: "Use Import on another Home Assistant." }); return; }
     if (act === "x-import") {
       const text = await this._dialog("Import Fixture Profiles", "", { importing: true, note: "Paste profiles as exported. One with the id of a profile you have replaces it." });
@@ -1352,36 +1433,54 @@ Object.assign(ColorLightManagerPanel.prototype, {
       if (selL.length && !selL.some((l) => (x.labels || []).includes(l))) return false;
       return q.every((w) => `${e} ${x.name} ${x.manufacturer} ${x.model}`.toLowerCase().includes(w));
     });
+    // Filters: only the ones picked show (or "All"); each list opens on its own so it doesn't fill the page
+    const lf = this._lfold ||= new Set();
     const chip = (k, label) => `<button class="fchip ${chips.has(k) ? "on" : ""}" data-act="l-chip" data-v="${esc(k)}"><ha-icon icon="${k.startsWith("a:") ? "mdi:texture-box" : "mdi:label-outline"}"></ha-icon>${esc(label)}</button>`;
+    const filt = (key, title, list, pre) => {
+      if (!list.length) return "";
+      const sel = list.filter((x) => chips.has(`${pre}${x}`)), op = lf.has(key);
+      const summary = sel.length ? sel.map((x) => chip(`${pre}${x}`, x)).join("") + `<button class="fchip clear" data-act="l-all" data-v="${pre}" title="Every ${title.toLowerCase().replace(/s$/, "")}">All</button>`
+        : `<button class="fchip on" data-act="l-fold" data-v="${key}" title="Pick ${title.toLowerCase()} to show only their lights">All</button>`;
+      return `<div class="fsum"><button class="subhead small" data-act="l-fold" data-v="${key}" aria-expanded="${op}"><span class="chev ${op ? "open" : ""}" aria-hidden="true"></span>${title}
+          <span class="sub-n">${list.length}</span></button><div class="fsel">${summary}</div></div>
+        ${op ? `<div class="chiprow fopen">${list.map((x) => chip(`${pre}${x}`, x)).join("")}</div>` : ""}`;
+    };
+    const editing = this._ledit ||= new Set();
     const rows = shown.slice(0, 200).map((e) => {
-      const x = info[e], o = x.overrides || {}, eff = x.effective || {}, lc = last[e];
+      const x = info[e], o = x.overrides || {}, lc = last[e], open = editing.has(e);
       const prof = x.profile ? ps.find((p) => p.id === x.profile) : null, pp = (prof && prof.props) || {};
       const whiteFrom = o.white !== undefined ? "" : pp.white ? ` (${pp.white}, from ${esc(prof.name)})` : " (Kelvin)";
       const effFrom = o.effect_separate !== undefined ? "" : pp.effect_separate ? ` (separately, from ${esc(prof.name)})` : " (together)";
-      return `<div class="lrow3 light">
+      const white = o.white !== undefined ? (o.white === "kelvin" ? "Kelvin" : o.white) : pp.white || "Kelvin";
+      const effSep = o.effect_separate !== undefined ? o.effect_separate : !!pp.effect_separate;
+      const own = (k) => o[k] !== undefined ? "link" : "";
+      const meta = [TCHIP(esc(e), "", "mono"), x.manufacturer || x.model ? TCHIP(esc([x.manufacturer, x.model].filter(Boolean).join(" · ")), "mdi:factory") : "",
+        x.device_type ? TCHIP(esc(x.device_type), "mdi:lightbulb-outline") : "", x.area ? TCHIP(esc(x.area), "mdi:texture-box") : ""].filter(Boolean).join("");
+      const vals = [prof ? TCHIP(`${esc(prof.name)}${x.profile_how === "chosen" ? " ✎" : ""}`, "mdi:led-strip-variant", x.profile_how === "chosen" ? "link" : "", x.profile_how === "chosen" ? "Profile picked for this light" : "Profile by its rule")
+          : TCHIP(x.profile_how === "none" ? "no profile" : "no profile matches", "mdi:led-strip-variant"),
+        TCHIP(`white as ${esc(white)}`, "mdi:white-balance-sunny", own("white"), o.white !== undefined ? "This light's own setting" : "From its profile or the default"),
+        TCHIP(`effect ${effSep ? "separately" : "together"}`, "mdi:auto-fix", own("effect_separate"), o.effect_separate !== undefined ? "This light's own setting" : "From its profile or the default")].join("");
+      return `<div class="lrow3 light ${open ? "editing" : ""}">
         <span class="sw big" style="background:${lc ? targetCss(lc) : "transparent"}" title="${lc ? `Last colour, ${esc(day(lc.at))} ${esc(time(lc.at))}` : "No colour seen yet"}"></span>
-        <div class="linfo"><div class="lname">${esc(x.name)}</div><div class="sdesc"><code>${esc(e)}</code>${x.manufacturer || x.model ? ` · ${esc([x.manufacturer, x.model].filter(Boolean).join(" · "))}` : ""}</div>
-          <div class="chips">${x.device_type ? `<span class="tchip">${esc(x.device_type)}</span>` : ""}${x.area ? `<span class="tchip area">${esc(x.area)}</span>` : ""}
-            ${prof ? `<span class="tchip prof" title="${x.profile_how === "rule" ? "By its rule" : "Picked for this light"}">${esc(prof.name)}${x.profile_how === "chosen" ? " ✎" : ""}</span>` : ""}
-</div></div>
-        <div class="lctl"><label class="nums">Profile <select data-lp="${esc(e)}"><option value="" ${x.profile_how !== "chosen" && x.profile_how !== "none" ? "selected" : ""}>Auto${x.profile_how === "rule" ? ` (${esc(pname(x.profile))})` : " (none matches)"}</option>
+        <div class="linfo"><div class="lname">${esc(x.name)}</div><div class="meta">${meta}</div><div class="meta">${vals}</div></div>
+        <span class="acticons">${ICON_BTN("l-edit", open ? "mdi:chevron-up" : "mdi:pencil", open ? "Close" : "Change how it's driven", e, open ? "on" : "")}</span>
+        ${open ? `<div class="lctl"><label class="nums">Profile <select data-lp="${esc(e)}"><option value="" ${x.profile_how !== "chosen" && x.profile_how !== "none" ? "selected" : ""}>Auto${x.profile_how === "rule" ? ` (${esc(pname(x.profile))})` : " (none matches)"}</option>
           ${ps.map((p) => `<option value="${esc(p.id)}" ${x.profile_how === "chosen" && x.profile === p.id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}<option value="none" ${x.profile_how === "none" ? "selected" : ""}>None</option></select></label>
         <label class="nums" title="How this light's controller wants a white sent">White as <select data-lo="white" data-e="${esc(e)}"><option value="" ${o.white === undefined ? "selected" : ""}>Default${whiteFrom}</option>
           ${WHITE_FORMATS.map(([v, l]) => [v || "kelvin", v ? l : "Kelvin"]).map(([v, l]) => `<option value="${v}" ${o.white === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
         <label class="nums" title="An effect in its own command, after the colour">Effect <select data-lo="effect_separate" data-e="${esc(e)}"><option value="" ${o.effect_separate === undefined ? "selected" : ""}>Default${effFrom}</option>
-          <option value="1" ${o.effect_separate === true ? "selected" : ""}>Separately</option><option value="0" ${o.effect_separate === false ? "selected" : ""}>Together</option></select></label></div>
+          <option value="1" ${o.effect_separate === true ? "selected" : ""}>Separately</option><option value="0" ${o.effect_separate === false ? "selected" : ""}>Together</option></select></label></div>` : ""}
       </div>`;
     }).join("");
     const set = Object.values(info).filter((x) => Object.keys(x.overrides || {}).length).length;
     return this._fold("lights", "Lights", `
         <div class="pad0"><input data-lf="q" value="${esc(this._lq || "")}" placeholder="Search lights, manufacturers, models"></div>
-        ${areas.length ? `<div class="chiprow"><span class="chiplbl">Areas</span>${areas.map((a) => chip(`a:${a}`, a)).join("")}</div>` : ""}
-        ${labels.length ? `<div class="chiprow"><span class="chiplbl">Labels</span>${labels.map((l) => chip(`l:${l}`, l)).join("")}</div>` : ""}
-        ${chips.size ? `<div class="chiprow"><button class="fchip clear" data-act="l-chips-clear">Clear the filters</button><span class="sub-n">${shown.length} of ${all.length} lights</span></div>` : ""}
+        ${filt("areas", "Areas", areas, "a:")}${filt("labels", "Labels", labels, "l:")}
+        ${chips.size || q.length ? `<div class="chiprow"><span class="sub-n">${shown.length} of ${all.length} lights</span>${chips.size ? `<button class="fchip clear" data-act="l-chips-clear">Clear the filters</button>` : ""}</div>` : ""}
         <div class="rowsbox">${rows || `<div class="pad muted">No lights match.</div>`}${shown.length > 200 ? `<div class="pad muted">${shown.length - 200} more: search or pick an area to narrow.</div>` : ""}</div>`,
       { intro: `Each light's Fixture Profile and how it's driven, used for everything this integration sends (scenes, the card, automations and voice
-        through its actions). "Default" takes the light's profile (or the plain default, Kelvin and the effect together); a setting here is this light's own.
-        The swatch is its last colour, the same on every device.`, extra: `<span class="sub-n">· ${all.length}${set ? `, ${set} with their own settings` : ""}</span>` });
+        through its actions). A chip in the accent colour is the light's own setting; the others come from its profile or the default. The pencil
+        changes them. The swatch is its last colour, the same on every device.`, extra: `<span class="sub-n">· ${all.length}${set ? `, ${set} with their own settings` : ""}</span>` });
   },
   _lightOverride(t) {
     const k = t.dataset.lo, e = t.dataset.e;

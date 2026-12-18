@@ -191,6 +191,11 @@ def adjust_after_white(data: Mapping[str, Any], props: Mapping[str, Any] | None,
     return out
 
 
+def specificity(rule: Mapping[str, Any]) -> int:
+    """How narrow a rule is: a model beats a manufacturer, which beats a device type (so no order is needed)."""
+    return sum(w for f, w in (("model", 4), ("manufacturer", 2), ("device_type", 1)) if str(rule.get(f) or "").strip())
+
+
 def matches(rule: Mapping[str, Any], info: Mapping[str, Any]) -> bool:
     """A profile's rule (manufacturer, model, device type; empty = any) against a light's device info."""
     fields = [f for f in ("manufacturer", "model", "device_type") if str(rule.get(f) or "").strip()]
